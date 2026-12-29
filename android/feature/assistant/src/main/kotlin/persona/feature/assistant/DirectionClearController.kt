@@ -218,11 +218,11 @@ internal class DirectionClearController(
                         markCheckAgain(capturedScope, session)
                         return
                     }
+                    onAccepted(result.response)
                     removeAttemptIfMatches(attemptKey, request.operationId)
                     if (isCurrent(capturedScope, session)) {
                         state = state.copy(notice = null, canRetry = false, confirmation = null)
-                        onAccepted(result.response)
-                        if (isCurrent(capturedScope, session)) probeForScope(capturedScope, session, api, eligible)
+                        probeForScope(capturedScope, session, api, eligible)
                     }
                     return
                 }

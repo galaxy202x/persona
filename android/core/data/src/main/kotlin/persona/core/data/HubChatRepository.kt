@@ -75,6 +75,8 @@ class HubChatRepository(
         var subscribed = false
         var subscriptionReady = CompletableDeferred<Unit>()
         var seenHistory: String? = null
+        /** All non-blank histories observed for this entry; guarded by [lock]. */
+        val seenHistories = mutableSetOf<String>()
         var references = 0
         /** Closed, but still subscribed until [release] runs. */
         var lingering = false
@@ -218,16 +220,16 @@ class HubChatRepository(
                     is ItemsEvent -> existing(SessionKey(event.machineId, event.sessionId))?.let { entry ->
                         entry.ready.await()
                         synchronized(entries) { if (entry.subscribed) entry.subscriptionReady.complete(Unit) }
-                        if (clearBoundaries[entry.key]?.rejectsHistory(event.history) == true) return@let
-                        event.tailBranches?.let { branches ->
-                            entry.lock.withLock {
+                        val pushPlan = entry.lock.withLock {
+                            if (clearBoundaries[entry.key]?.rejectsHistory(event.history) == true) return@withLock PushPlan.Ignore
+                            recordSeenHistoryLocked(entry, entry.reducer.history)
+                            recordSeenHistoryLocked(entry, event.history)
+                            event.tailBranches?.let { branches ->
                                 val changed = entry.tailBranches != branches
                                 entry.tailBranches = branches
                                 entry.tailBranchesHistory = event.history ?: entry.reducer.history
                                 if (changed && entry.continuity.asynchronous) publish(entry)
                             }
-                        }
-                        val pushPlan = entry.lock.withLock {
                             val unanchoredIncremental = !event.backlog && event.hasMore == null && !entry.anchored
                             when {
                                 event.backlog && event.fallback -> {
@@ -727,49 +729,100 @@ class HubChatRepository(
     override suspend fun applyDirectionClear(session: SessionKey, receipt: DirectionClearResponse) {
         val entry = existing(session)
         if (entry == null) {
-            val boundary = DirectionClearBoundary.fromReceipt(receipt, clearBoundaries[session], previousHistory = null)
-                ?: return
-            clearBoundaries[session] = boundary
-            try {
-                cache.save(
-                    session,
-                    CachedChat(items = emptyList(), history = boundary.history, covered = boundary.clearFloorSeq, hasMore = false),
-                )
+            val loaded = try {
+                cache.load(session)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (failure: Throwable) {
-                logger.log(Level.WARNING, "Chat cache clear-boundary save failed", failure)
+            } catch (_: Throwable) {
+                null
             }
+            val boundary = DirectionClearBoundary.fromReceipt(
+                receipt = receipt,
+                previous = clearBoundaries[session],
+                previousHistory = loaded?.history,
+            ) ?: return
+            val snapshotToSave = if (loaded != null && loaded.history == boundary.history) {
+                loaded.copy(covered = maxOf(loaded.covered, boundary.clearFloorSeq))
+            } else {
+                CachedChat(items = emptyList(), history = boundary.history, covered = boundary.clearFloorSeq, hasMore = false)
+            }
+            cache.save(session, snapshotToSave)
+            clearBoundaries[session] = boundary
             return
         }
         entry.ready.await()
-        val boundary = entry.lock.withLock {
-            val next = DirectionClearBoundary.fromReceipt(receipt, clearBoundaries[session], entry.reducer.history)
-                ?: return@withLock null
+        val (boundary, asyncClearedState) = entry.lock.withLock<Pair<DirectionClearBoundary, ContinuityAdapter.State?>?> {
+            val currentHistory = entry.reducer.history
+            recordSeenHistoryLocked(entry, currentHistory)
+            val next = DirectionClearBoundary.fromReceipt(
+                receipt = receipt,
+                previous = clearBoundaries[session],
+                previousHistory = currentHistory,
+                seenHistories = entry.seenHistories,
+            ) ?: return@withLock null
             clearBoundaries[session] = next
-            next
-        } ?: return
-        val clearedState = ContinuityAdapter.State(
-            items = emptyList(),
-            history = boundary.history,
-            covered = boundary.clearFloorSeq,
-            hasMore = false,
-            loadedOnce = true,
-        )
-        if (entry.continuity.asynchronous) {
-            awaitActionsAsync(entry, Input.Restore(clearedState))
-        }
-        entry.lock.withLock {
-            if (clearBoundaries[session] != boundary) return@withLock
-            if (!entry.continuity.asynchronous) {
-                entry.continuity.accept(Input.Restore(clearedState))
+            recordSeenHistoryLocked(entry, next.history)
+            if (currentHistory == next.history) {
+                // New segment arrived via WS/page before the HTTP receipt: keep its items and live state.
+                entry.replacing = null
+                publish(entry, verified = entry.state.value.verified)
+                next to null
             } else {
-                entry.appliedContinuity = clearedState
+                val clearedState = ContinuityAdapter.State(
+                    items = emptyList(),
+                    history = next.history,
+                    covered = next.clearFloorSeq,
+                    hasMore = false,
+                    loadedOnce = true,
+                )
+                if (!entry.continuity.asynchronous) {
+                    entry.continuity.accept(Input.Restore(clearedState))
+                    resetEntryForDirectionClearLocked(entry, next.history)
+                    publish(entry, verified = true)
+                    next to null
+                } else {
+                    next to clearedState
+                }
             }
-            resetEntryForDirectionClearLocked(entry, boundary.history)
-            publish(entry, verified = true)
+        } ?: return
+        if (asyncClearedState != null) {
+            val targetAlreadySubmitted = entry.inputs.withLock { entry.submittedHistory == boundary.history }
+            if (!targetAlreadySubmitted) {
+                awaitActionsAsync(entry, Input.Restore(asyncClearedState))
+            }
+            entry.lock.withLock {
+                if (clearBoundaries[session] != boundary) return@withLock
+                val alreadyOnTarget = entry.appliedContinuity.history == boundary.history &&
+                    (targetAlreadySubmitted || entry.appliedContinuity.items.isNotEmpty())
+                if (alreadyOnTarget) {
+                    entry.replacing = null
+                    publish(entry, verified = entry.state.value.verified)
+                } else {
+                    entry.appliedContinuity = asyncClearedState
+                    resetEntryForDirectionClearLocked(entry, boundary.history)
+                    publish(entry, verified = true)
+                }
+            }
         }
-        persist(entry)
+        persistDirectionClear(entry, boundary)
+    }
+
+    private suspend fun persistDirectionClear(entry: Entry, boundary: DirectionClearBoundary) = entry.saving.withLock {
+        entry.persistPending.set(false)
+        val snapshot = entry.lock.withLock {
+            if (trimUnobserved(entry)) publish(entry)
+            val current = entry.reducer.cacheSnapshot()
+            if (current.history == boundary.history) {
+                current.copy(covered = maxOf(current.covered, boundary.clearFloorSeq))
+            } else {
+                current
+            }
+        }
+        cache.save(entry.key, snapshot)
+    }
+
+    private fun recordSeenHistoryLocked(entry: Entry, history: String?) {
+        if (!history.isNullOrBlank()) entry.seenHistories.add(history)
     }
 
     private fun resetEntryForDirectionClearLocked(entry: Entry, history: String) {
@@ -797,6 +850,7 @@ class HubChatRepository(
         entry.pageEpoch++
         entry.liveUpdatedAfterPage = false
         entry.seenHistory = history
+        recordSeenHistoryLocked(entry, history)
     }
 
     override suspend fun confirmLatest(session: SessionKey) {
@@ -863,7 +917,8 @@ class HubChatRepository(
             try {
                 val page = transport.items(session, listQuery(session, fetch.beforeSeq))
                 entry.lock.withLock {
-                    if (history != entry.reducer.history || page.history != null && history != null && page.history != history) {
+                    if (clearBoundaries[entry.key]?.rejectsHistory(page.history) == true ||
+                        history != entry.reducer.history || page.history != null && history != null && page.history != history) {
                         entry.continuity.accept(Input.OlderFailed)
                     } else {
                         page.timelineEntries.forEach { entry.timelineEntries[it.id.raw] = it }
@@ -902,7 +957,8 @@ class HubChatRepository(
                 entry.lock.withLock { entry.state.update { it.copy(loadingOlder = true, error = null) } }
                 val page = transport.items(entry.key, listQuery(entry.key, action.beforeSeq))
                 currentCoroutineContext().ensureActive()
-                val stale = page.history != null && history != null && page.history != history
+                val stale = clearBoundaries[entry.key]?.rejectsHistory(page.history) == true ||
+                    (page.history != null && history != null && page.history != history)
                 if (!stale) {
                     awaitActionsAsync(
                         entry,
@@ -1089,11 +1145,13 @@ class HubChatRepository(
                     if (entry.continuity.asynchronous) {
                         acceptAsync(entry, input)
                         entry.lock.withLock {
+                            recordSeenHistoryLocked(entry, cached.history)
                             entry.restoredFromCache = cached.items.isNotEmpty()
                             publish(entry, verified = false)
                         }
                     } else entry.lock.withLock {
                         entry.continuity.accept(input)
+                        recordSeenHistoryLocked(entry, cached.history)
                         entry.restoredFromCache = cached.items.isNotEmpty()
                         publish(entry, verified = false)
                     }
@@ -1240,8 +1298,11 @@ class HubChatRepository(
     }
 
     private suspend fun pushSynchronous(entry: Entry, input: Input.Push, fallback: Boolean = false): List<Action> = entry.lock.withLock {
+        if (clearBoundaries[entry.key]?.rejectsHistory(input.batch.history) == true) return@withLock emptyList()
         val previousHistory = entry.reducer.history
+        recordSeenHistoryLocked(entry, previousHistory)
         val result = entry.continuity.accept(input)!!
+        recordSeenHistoryLocked(entry, result.state.history)
         val isAuthoritativeBacklog = input.batch.backlog && !fallback
         if (isAuthoritativeBacklog) {
             markAnchoredLocked(entry)
@@ -1268,7 +1329,9 @@ class HubChatRepository(
             var persistable = true
             val continueFill = entry.lock.withLock {
                 val previousHistory = entry.appliedContinuity.history
+                recordSeenHistoryLocked(entry, previousHistory)
                 entry.appliedContinuity = result.state
+                recordSeenHistoryLocked(entry, result.state.history)
                 var hasAuthoritativeBacklog = false
                 var hasAuthoritativeReload = false
                 var hasNonFallbackAfter = false
@@ -1606,11 +1669,13 @@ class HubChatRepository(
                         publish(entry, verified = false)
                     } else {
                         val previousHistory = entry.reducer.history
+                        recordSeenHistoryLocked(entry, previousHistory)
                         val replaceCache = initial && shouldReplaceRestoredCache(entry, page)
                         val result = if (initial && !replaceCache) entry.continuity.accept(Input.Latest(Batch(page.items, page.history,
                             toSeq = page.toSeq, hasMore = page.hasMore, committedToSeq = page.committedToSeq)))!!
                         else entry.continuity.accept(Input.Reload(page.items, page.history, page.toSeq, page.hasMore,
                             committedToSeq = page.committedToSeq))!!
+                        recordSeenHistoryLocked(entry, result.state.history)
                         val overtaken = result.state.items.any { it.seq > result.state.covered }
                         if (!overtaken && !entry.continuity.behind) {
                             markAnchoredLocked(entry)
@@ -1913,8 +1978,10 @@ class HubChatRepository(
                                     emptyList()
                                 } else {
                                     val previousHistory = entry.reducer.history
+                                    recordSeenHistoryLocked(entry, previousHistory)
                                     val result = entry.continuity.accept(Input.After(Batch(page.items, page.history,
                                         page.fromSeq, page.toSeq, moreAfter = page.moreAfter, committedToSeq = page.committedToSeq)))!!
+                                    recordSeenHistoryLocked(entry, result.state.history)
                                     if (page.items.isNotEmpty()) entry.liveUpdatedAfterPage = true
                                     val overtaken = result.state.items.any { it.seq > result.state.covered }
                                     val caughtUp = !page.moreAfter && result.gap == Gap.None && !overtaken && result.requests.isEmpty()
@@ -1953,8 +2020,10 @@ class HubChatRepository(
                                     emptyList()
                                 } else {
                                     val previousHistory = entry.reducer.history
+                                    recordSeenHistoryLocked(entry, previousHistory)
                                     val result = entry.continuity.accept(Input.Reload(page.items, page.history, page.toSeq,
                                         page.hasMore, committedToSeq = page.committedToSeq))!!
+                                    recordSeenHistoryLocked(entry, result.state.history)
                                     val overtaken = result.state.items.any { it.seq > result.state.covered }
                                     val settledTail = !overtaken && !entry.continuity.behind
                                     if (settledTail) {
@@ -2122,6 +2191,8 @@ class HubChatRepository(
             return
         }
         if (entry.seenHistory != entry.reducer.history) {
+            recordSeenHistoryLocked(entry, entry.seenHistory)
+            recordSeenHistoryLocked(entry, entry.reducer.history)
             if (entry.seenHistory != null) {
                 entry.realtime.reset()
                 entry.turnDurationSeconds = null

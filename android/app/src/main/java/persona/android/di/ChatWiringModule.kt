@@ -79,7 +79,11 @@ object ChatWiringModule {
                 active.coroutineScope, available, machines, conversations, active.mainSender, hello = active.connection.currentHello,
                 connection = active.connection, agentShares = active.agentShares, knowledge = session?.knowledge,
                 swarmBoard = active.swarmBoard,
-                onApplyDirectionClear = { key, receipt -> session?.chats?.applyDirectionClear(key, receipt) },
+                onApplyDirectionClear = { key, receipt ->
+                    val chats = session?.chats
+                        ?: throw IllegalStateException("Chat repository is unavailable")
+                    chats.applyDirectionClear(key, receipt)
+                },
                 onRefreshConversation = { key ->
                     val chatError = runCatching { session?.chats?.retryLatest(key) }.exceptionOrNull()
                     if (chatError is CancellationException) throw chatError

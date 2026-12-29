@@ -4,24 +4,25 @@ import persona.core.contracts.api.DirectionClearResponse
 
 /**
  * Monotonic local boundary applied from an accepted `assistant_direction_clear` receipt.
- * Tracks [retiredHistory] so delayed pre-clear pages or pushes from the replaced history cannot
- * resurrect old messages while the subsequent refresh catches up.
+ * Tracks all [retiredHistories] so delayed pre-clear pages or pushes from any replaced history
+ * cannot resurrect old messages across consecutive clears or when a new-segment push precedes the receipt.
  */
 internal data class DirectionClearBoundary(
     val epoch: Long,
     val history: String,
     val clearFloorSeq: Int,
     val clearFloorAt: String?,
-    val retiredHistory: String? = null,
+    val retiredHistories: Set<String> = emptySet(),
 ) {
     fun rejectsHistory(incomingHistory: String?): Boolean =
-        incomingHistory != null && retiredHistory != null && incomingHistory == retiredHistory
+        incomingHistory != null && incomingHistory != history && incomingHistory in retiredHistories
 
     companion object {
         fun fromReceipt(
             receipt: DirectionClearResponse,
             previous: DirectionClearBoundary?,
-            previousHistory: String?,
+            previousHistory: String? = null,
+            seenHistories: Set<String> = emptySet(),
         ): DirectionClearBoundary? {
             val history = receipt.history?.takeIf(String::isNotBlank) ?: return null
             val floorSeq = receipt.clearFloorSeq?.takeIf { it >= 0 } ?: return null
@@ -34,14 +35,23 @@ internal data class DirectionClearBoundary(
                     return null
                 }
             }
-            val retired = previousHistory?.takeIf { it != history }
-                ?: previous?.retiredHistory?.takeIf { it != history }
+            val retired = buildSet {
+                previous?.let { prev ->
+                    addAll(prev.retiredHistories)
+                    if (prev.history.isNotBlank() && prev.history != history) add(prev.history)
+                }
+                previousHistory?.takeIf { it.isNotBlank() && it != history }?.let(::add)
+                seenHistories.forEach { seen ->
+                    if (seen.isNotBlank() && seen != history) add(seen)
+                }
+                remove(history)
+            }
             return DirectionClearBoundary(
                 epoch = epoch,
                 history = history,
                 clearFloorSeq = floorSeq,
                 clearFloorAt = floorAt,
-                retiredHistory = retired,
+                retiredHistories = retired,
             )
         }
     }

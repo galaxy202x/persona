@@ -65,7 +65,7 @@ internal suspend fun applyAcceptedDirectionClear(
     refresh: suspend (String, SessionKey) -> Unit,
     showSuccess: () -> Unit,
 ) {
-    assistantAttempt { applyReceipt(session, receipt) }
+    applyReceipt(session, receipt)
     if (!isCurrent(capturedScope, session)) return
     refresh(capturedScope, session)
     if (!isCurrent(capturedScope, session)) return

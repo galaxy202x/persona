@@ -100,7 +100,11 @@ internal fun rememberDirectionClearBinding(
             session = key,
             receipt = receipt,
             isCurrent = controller::isCurrent,
-            applyReceipt = { target, accepted -> host?.onApplyDirectionClear?.invoke(target, accepted) },
+            applyReceipt = { target, accepted ->
+                val apply = host?.onApplyDirectionClear
+                    ?: throw IllegalStateException("Direction clear handler is unavailable")
+                apply(target, accepted)
+            },
             refresh = { scopeId, target -> latestRefresh(scopeId, target) },
             showSuccess = {
                 val done = resources.getString(R.string.assistant_direction_clear_done)

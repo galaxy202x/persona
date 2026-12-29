@@ -94,44 +94,10 @@ class HubChatRepositoryDirectionClearTest {
 
     @Test
     fun applyDirectionClearDropsRetiredHistoryPushesAndStaleReceipts() = runBlocking {
-        val job = SupervisorJob()
-        val scope = CoroutineScope(job + Dispatchers.Unconfined)
-        val cache = FakeItemsCache(CachedChat())
-        val transport = FakeChatTransport().apply {
-            fetch = {
-                ItemsResponse(items = oldItems, history = "logical:seg-2", fromSeq = 1, toSeq = 2, hasMore = false)
-            }
-        }
-        val connection = FakeConnection()
-        val repository = HubChatRepository(
-            transport = transport,
-            connection = connection,
-            cache = cache,
-            sessions = FakeSessions(),
-            scope = scope,
-            continuityFactory = { chat, _ -> KotlinContinuityAdapter(chat) },
-        )
-        val snapshot = AtomicReference(ChatSnapshot())
-        val observer = scope.launch { repository.observe(key).collect { snapshot.set(it) } }
-        try {
-            withTimeout(5_000) {
-                while (snapshot.get().items.size != 2) delay(1)
-            }
-
+        withObservedRepository(initialHistory = "logical:seg-2", initialItems = oldItems) { repository, connection, _, snapshot ->
             repository.applyDirectionClear(key, acceptedReceipt(epoch = 3L, history = "logical:seg-3", clearFloorSeq = 10))
             // Delayed push from retired pre-clear history must not resurrect old items.
-            connection.events.emit(
-                ItemsEvent(
-                    machineId = key.machineId,
-                    sessionId = key.sessionId,
-                    items = oldItems,
-                    history = "logical:seg-2",
-                    fromSeq = 1,
-                    toSeq = 2,
-                    backlog = true,
-                    hasMore = false,
-                ),
-            )
+            connection.events.emit(backlogEvent("logical:seg-2", oldItems, fromSeq = 1, toSeq = 2))
             // Older epoch receipt must be ignored monotonically.
             repository.applyDirectionClear(key, acceptedReceipt(epoch = 2L, history = "logical:seg-2", clearFloorSeq = 4))
             delay(20)
@@ -140,9 +106,6 @@ class HubChatRepositoryDirectionClearTest {
             assertTrue(after.items.isEmpty())
             assertEquals("logical:seg-3", after.history)
             assertEquals(10, after.clearFloorSeq)
-        } finally {
-            observer.cancelAndJoin()
-            job.cancelAndJoin()
         }
     }
 
@@ -152,11 +115,8 @@ class HubChatRepositoryDirectionClearTest {
         val scope = CoroutineScope(job + Dispatchers.Unconfined)
         val cache = FakeItemsCache(CachedChat(items = oldItems, history = "logical:seg-2", covered = 2, hasMore = false))
         val repository = HubChatRepository(
-            transport = FakeChatTransport(),
-            connection = FakeConnection(),
-            cache = cache,
-            sessions = FakeSessions(),
-            scope = scope,
+            transport = FakeChatTransport(), connection = FakeConnection(), cache = cache,
+            sessions = FakeSessions(), scope = scope,
             continuityFactory = { chat, _ -> KotlinContinuityAdapter(chat) },
         )
         try {
@@ -164,6 +124,152 @@ class HubChatRepositoryDirectionClearTest {
             assertEquals(CachedChat(emptyList(), "logical:seg-4", 12, false), cache.saved)
         } finally {
             job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun applyDirectionClearPreservesNewSegmentWhenWsArrivesFirst() = runBlocking {
+        val newItem = Item("11#0", seq = 11, role = "user", kind = "text", text = "New segment question")
+        withObservedRepository(initialHistory = "logical:seg-1", initialItems = oldItems) { repository, connection, cache, snapshot ->
+            connection.events.emit(backlogEvent("logical:seg-2", listOf(newItem), fromSeq = null, toSeq = 11))
+            withTimeout(5_000) {
+                while (snapshot.get().history != "logical:seg-2" || snapshot.get().items != listOf(newItem)) delay(1)
+            }
+
+            repository.applyDirectionClear(key, acceptedReceipt(epoch = 2L, history = "logical:seg-2", clearFloorSeq = 10))
+            val after = snapshot.get()
+            assertEquals("logical:seg-2", after.history)
+            assertEquals(listOf(newItem), after.items)
+            assertEquals(10, after.clearFloorSeq)
+            assertEquals("2026-12-29T06:00:00Z", after.clearFloorAt)
+            assertEquals("logical:seg-2", cache.saved.history)
+            assertEquals(listOf(newItem), cache.saved.items)
+            assertTrue(cache.saved.covered >= 11)
+        }
+    }
+
+    @Test
+    fun applyDirectionClearRejectsLateH1PushAfterWsH2ArrivedFirst() = runBlocking {
+        val newItem = Item("11#0", seq = 11, role = "user", kind = "text", text = "H2 message")
+        withObservedRepository(initialHistory = "logical:seg-1", initialItems = oldItems) { repository, connection, _, snapshot ->
+            connection.events.emit(backlogEvent("logical:seg-2", listOf(newItem), fromSeq = null, toSeq = 11))
+            withTimeout(5_000) {
+                while (snapshot.get().history != "logical:seg-2" || snapshot.get().items != listOf(newItem)) delay(1)
+            }
+
+            repository.applyDirectionClear(key, acceptedReceipt(epoch = 2L, history = "logical:seg-2", clearFloorSeq = 10))
+            connection.events.emit(backlogEvent("logical:seg-1", oldItems, fromSeq = null, toSeq = 2))
+            connection.events.emit(backlogEvent("logical:seg-1", oldItems, fromSeq = 1, toSeq = 2))
+            delay(20)
+
+            val after = snapshot.get()
+            assertEquals("logical:seg-2", after.history)
+            assertEquals(listOf(newItem), after.items)
+            assertEquals(10, after.clearFloorSeq)
+        }
+    }
+
+    @Test
+    fun consecutiveClearsRejectAllRetiredHistoriesIncludingOmittedFromSeqBacklog() = runBlocking {
+        val h1Item = Item("6#0", seq = 6, role = "user", kind = "text", text = "Segment 1 message")
+        withObservedRepository(initialHistory = "logical:seg-0", initialItems = oldItems) { repository, connection, _, snapshot ->
+            repository.applyDirectionClear(key, acceptedReceipt(epoch = 1L, history = "logical:seg-1", clearFloorSeq = 5))
+            connection.events.emit(backlogEvent("logical:seg-1", listOf(h1Item), fromSeq = null, toSeq = 6))
+            withTimeout(5_000) {
+                while (snapshot.get().history != "logical:seg-1" || snapshot.get().items != listOf(h1Item)) delay(1)
+            }
+
+            repository.applyDirectionClear(key, acceptedReceipt(epoch = 2L, history = "logical:seg-2", clearFloorSeq = 10))
+            assertTrue(snapshot.get().items.isEmpty())
+            assertEquals("logical:seg-2", snapshot.get().history)
+
+            // Delayed H0 and H1 backlogs with omitted fromSeq (ContinuityReducer default merge path) must both be rejected.
+            connection.events.emit(backlogEvent("logical:seg-0", oldItems, fromSeq = null, toSeq = 2))
+            connection.events.emit(backlogEvent("logical:seg-1", listOf(h1Item), fromSeq = null, toSeq = 6))
+            delay(20)
+
+            val after = snapshot.get()
+            assertEquals("logical:seg-2", after.history)
+            assertTrue("Retired H0/H1 items must not resurrect", after.items.isEmpty())
+            assertEquals(10, after.clearFloorSeq)
+        }
+    }
+
+    @Test
+    fun applyDirectionClearPropagatesCacheSaveFailure() = runBlocking {
+        val failingUnobserved = FailingItemsCache(CachedChat(items = oldItems, history = "logical:seg-2", covered = 2, hasMore = false))
+        val unobservedJob = SupervisorJob()
+        val unobservedRepo = HubChatRepository(
+            transport = FakeChatTransport(), connection = FakeConnection(), cache = failingUnobserved,
+            sessions = FakeSessions(), scope = CoroutineScope(unobservedJob + Dispatchers.Unconfined),
+            continuityFactory = { chat, _ -> KotlinContinuityAdapter(chat) },
+        )
+        try {
+            val unobservedErr = runCatching {
+                unobservedRepo.applyDirectionClear(key, acceptedReceipt(epoch = 4L, history = "logical:seg-4", clearFloorSeq = 12))
+            }.exceptionOrNull()
+            assertTrue(unobservedErr is IllegalStateException)
+        } finally {
+            unobservedJob.cancelAndJoin()
+        }
+
+        val failingObserved = FailingItemsCache(CachedChat())
+        withObservedRepository(initialHistory = "logical:seg-2", initialItems = oldItems, customCache = failingObserved) { repository, _, _, _ ->
+            val receipt = acceptedReceipt(epoch = 3L, history = "logical:seg-3", clearFloorSeq = 10)
+            val observedErr = runCatching { repository.applyDirectionClear(key, receipt) }.exceptionOrNull()
+            assertTrue(observedErr is IllegalStateException)
+
+            failingObserved.failSaves = false
+            repository.applyDirectionClear(key, receipt)
+            assertEquals(CachedChat(emptyList(), "logical:seg-3", 10, false), failingObserved.saved)
+        }
+    }
+
+    private fun backlogEvent(history: String, items: List<Item>, fromSeq: Int?, toSeq: Int) = ItemsEvent(
+        machineId = key.machineId, sessionId = key.sessionId, items = items,
+        history = history, fromSeq = fromSeq, toSeq = toSeq, backlog = true, hasMore = false,
+    )
+
+    private suspend fun withObservedRepository(
+        initialHistory: String,
+        initialItems: List<Item>,
+        customCache: ChatItemsCache? = null,
+        block: suspend (HubChatRepository, FakeConnection, FakeItemsCache, AtomicReference<ChatSnapshot>) -> Unit,
+    ) {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Unconfined)
+        val fakeCache = FakeItemsCache(CachedChat())
+        val transport = FakeChatTransport().apply {
+            fetch = {
+                ItemsResponse(items = initialItems, history = initialHistory, fromSeq = 1, toSeq = initialItems.size, hasMore = false)
+            }
+        }
+        val connection = FakeConnection()
+        val repository = HubChatRepository(
+            transport = transport, connection = connection, cache = customCache ?: fakeCache,
+            sessions = FakeSessions(), scope = scope,
+            continuityFactory = { chat, _ -> KotlinContinuityAdapter(chat) },
+        )
+        val snapshot = AtomicReference(ChatSnapshot())
+        val observer = scope.launch { repository.observe(key).collect { snapshot.set(it) } }
+        try {
+            withTimeout(5_000) {
+                while (snapshot.get().items.size != initialItems.size || snapshot.get().history != initialHistory) delay(1)
+            }
+            block(repository, connection, fakeCache, snapshot)
+        } finally {
+            observer.cancelAndJoin()
+            job.cancelAndJoin()
+        }
+    }
+
+    private class FailingItemsCache(private val cached: CachedChat) : ChatItemsCache {
+        @Volatile var failSaves = true
+        @Volatile var saved = cached
+        override suspend fun load(session: SessionKey) = cached
+        override suspend fun save(session: SessionKey, snapshot: CachedChat) {
+            if (failSaves) throw IllegalStateException("simulated disk write failure")
+            saved = snapshot
         }
     }
 }
