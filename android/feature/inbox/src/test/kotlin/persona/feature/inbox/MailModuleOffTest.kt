@@ -21,10 +21,15 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavKey
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -326,6 +331,57 @@ class MailModuleOffTest {
         assertTrue(shown("Q4 planning"))
         access = MailAccess.Live
         rule.waitUntil(5_000) { rule.onAllNodesWithContentDescription(compose).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun liveMailWithCanReplyTrueAndCanDraftFalseKeepsExistingAgentDraftCardAndHidesAiDraft() {
+        val mail = RecordingMail()
+        val record = mailRecord(agent = InboxAgent("drafted", draft = "Thanks Alex, Thursday works.", basis = "Alex asked."))
+            .copy(canReply = true, canDraft = false)
+        val repository = inbox(Stored, record = record, mail = mail)
+        show(MailAccess.Live) { MailScreen(repository, mail, MailRoute(ItemId), navigator) }
+        waitFor("The live message goes on", substring = true)
+        waitFor("Thanks Alex, Thursday works.", substring = true)
+        rule.onAllNodesWithText(text(R.string.inbox_ai_draft)).assertCountEquals(0)
+
+        rule.onNodeWithText(text(R.string.inbox_mail_reply)).performClick()
+        waitFor(text(R.string.inbox_mail_reply_latest_title))
+        rule.onNodeWithTag("inbox-reply-field").assertExists()
+        rule.onAllNodesWithText(text(R.string.inbox_ai_draft)).assertCountEquals(0)
+        rule.onAllNodesWithText(text(R.string.inbox_reply_ai_revise)).assertCountEquals(0)
+    }
+
+    @Test fun inboxRowKeepsExistingAgentDraftCardWhenCanReplyIsTrueAndCanDraftIsFalse() {
+        val record = mailRecord(agent = InboxAgent("drafted", draft = "Row draft stays visible.", basis = "Alex asked."))
+            .copy(canReply = true, canDraft = false)
+        val repository = inbox(Stored, record = record, mail = RecordingMail())
+        show(MailAccess.Live) { InboxScreen(repository, navigator) }
+        waitFor("Row draft stays visible.", substring = true)
+    }
+
+    @Test fun inboxRowHidesAgentDraftCardWhenCanReplyIsFalse() {
+        val record = mailRecord(agent = InboxAgent("drafted", draft = "Read-only draft stays hidden.", basis = "Alex asked."))
+            .copy(canReply = false, canDraft = false)
+        val repository = inbox(Stored, record = record, mail = RecordingMail())
+        show(MailAccess.Live) { InboxScreen(repository, navigator) }
+        waitFor("Q4 planning")
+        rule.waitForIdle()
+        assertFalse(shown("Read-only draft stays hidden.", substring = true))
+    }
+
+    @Test fun inboxDraftSheetGatesAiDraftRowByCanDraft() {
+        val repository = FakeInboxRepository()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val composer = ReplyComposer(repository, ReplyTarget.Inbox(ItemId), scope)
+        var allowDraft by mutableStateOf(false)
+        show(MailAccess.Live) {
+            InboxDraftSheet(repository, mailRecord().copy(canReply = true, canDraft = allowDraft), composer, navigator, onDismiss = {})
+        }
+        rule.waitUntil(3_000) { !composer.state.value.loading }
+        rule.waitForIdle()
+        rule.onNodeWithTag("inbox-reply-field").assertExists()
+        rule.onAllNodesWithText(text(R.string.inbox_ai_draft)).assertCountEquals(0)
+        allowDraft = true
+        waitFor(text(R.string.inbox_ai_draft))
     }
 }
 

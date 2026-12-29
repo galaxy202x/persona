@@ -197,7 +197,7 @@ fun LarkMomentsScreen(
         if (record != null && !record.item.isDone) {
             item("agent-draft") {
                 val mailAccess = LocalMailAccess.current
-                if (inboxOffersReply(record, mailAccess) && record.canDraft != false) {
+                if (inboxOffersReply(record, mailAccess)) {
                     AgentDraftCard(
                         record, composers, navigator, repository = repository, keepComposer = true,
                         onEdit = { drafting = true },

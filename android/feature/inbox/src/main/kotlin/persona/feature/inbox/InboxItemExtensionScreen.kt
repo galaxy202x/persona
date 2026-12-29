@@ -99,7 +99,7 @@ fun InboxItemExtensionScreen(
             }
             if (!record.item.isDone) item("item-agent-draft") {
                 val mailAccess = LocalMailAccess.current
-                if (inboxOffersReply(record, mailAccess) && record.canDraft != false) {
+                if (inboxOffersReply(record, mailAccess)) {
                     AgentDraftCard(record, composers, navigator, repository = repository, onEdit = { drafting = true }, keepComposer = true)
                 }
             }

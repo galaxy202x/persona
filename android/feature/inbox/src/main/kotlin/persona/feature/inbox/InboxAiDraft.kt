@@ -117,7 +117,7 @@ internal fun InboxDraftSheet(
                 // only a user's own typed reply with a ready result goes as typed.
                 if (state.draft.ai || state.checksResult) confirming = true else submit()
             }, placeholder = stringResource(R.string.inbox_reply_placeholder), sendEnabled = senderSelection.canSend, probePage = record.item.title)
-            InboxAiDraftRow(repository, record.item.id, composer)
+            if (inboxSupportsDraftReply(record, LocalMailAccess.current)) InboxAiDraftRow(repository, record.item.id, composer)
         }
         }
     }

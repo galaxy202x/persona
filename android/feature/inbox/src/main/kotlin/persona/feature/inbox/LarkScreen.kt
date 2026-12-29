@@ -141,6 +141,35 @@ internal fun LarkConversationBottomBar(
     val scope = rememberCoroutineScope()
     val resources = LocalResources.current
     val hubFeatures = LocalHubFeatures.current
+    val mailAccess = LocalMailAccess.current
+    val offersReply = record == null || inboxOffersReply(record, mailAccess)
+    val sharedAccessory: @Composable ColumnScope.() -> Unit = {
+        // Opened in place of the item's extension page, which broke: one line with "Retry" (inbox_item, #1683).
+        InboxExtensionNotice(route.itemId, route, Modifier)
+        record?.let { InboxAiActions(onDraft = onDraft, onHandOff = onHandOff, showDraft = inboxSupportsDraftReply(it, mailAccess)) }
+        record?.item?.summary?.let { Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        if (record != null && !record.item.isDone && offersReply) AgentDraftCard(record, composers, navigator, onEditingChange = onEditingDraftChange,
+            repository = repository, onEdit = onDraft, keepComposer = true)
+        if (conversation.loading || refreshing || conversation.loadingNewer) JChip(stringResource(R.string.inbox_lark_loading_messages), status = Status.Working)
+        readRetry?.let { captured -> JNotice(stringResource(R.string.inbox_conversations_read_failed),
+            actionLabel = stringResource(R.string.inbox_retry), onAction = { scope.launch {
+                try { if (repository.markVisible(route.feedId, captured)) onReadRetryChange(null) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { onReadRetryChange(captured) }
+            } }) }
+        (error ?: conversation.failure?.let { stringResource(it.text) } ?: conversation.error)?.let { message ->
+            JNotice(message, status = Status.NeedsYou, actionLabel = stringResource(R.string.inbox_retry), onAction = onRefresh)
+        }
+    }
+    if (!offersReply) {
+        Column(
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.s),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+        ) {
+            sharedAccessory()
+        }
+        return
+    }
     val senders = rememberMessagingSenders(repository, source = "lark", conversationId = route.feedId)
     val senderSelection = senders.selection
     val alternateSender = persona.core.domain.answer.OutboundSenderRules.isAlternateMessagingSender(senderSelection, "lark")
@@ -217,23 +246,7 @@ internal fun LarkConversationBottomBar(
                 },
             )
             if (senderSelection.hasOptions || senderSelection.loading) OutboundSenderPicker(senders, enabled = reply.canEdit && !attachmentState.sending, compact = true)
-            // Opened in place of the item's extension page, which broke: one line with "Retry" (inbox_item, #1683).
-            InboxExtensionNotice(route.itemId, route, Modifier)
-            val mailAccess = LocalMailAccess.current
-            record?.let { InboxAiActions(onDraft = onDraft, onHandOff = onHandOff, showDraft = inboxSupportsDraftReply(it, mailAccess)) }
-            record?.item?.summary?.let { Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-            if (record != null && !record.item.isDone && inboxOffersReply(record, mailAccess) && record.canDraft != false) AgentDraftCard(record, composers, navigator, onEditingChange = onEditingDraftChange,
-                repository = repository, onEdit = onDraft, keepComposer = true)
-            if (conversation.loading || refreshing || conversation.loadingNewer) JChip(stringResource(R.string.inbox_lark_loading_messages), status = Status.Working)
-            readRetry?.let { captured -> JNotice(stringResource(R.string.inbox_conversations_read_failed),
-                actionLabel = stringResource(R.string.inbox_retry), onAction = { scope.launch {
-                    try { if (repository.markVisible(route.feedId, captured)) onReadRetryChange(null) }
-                    catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { onReadRetryChange(captured) }
-                } }) }
-            (error ?: conversation.failure?.let { stringResource(it.text) } ?: conversation.error)?.let { message ->
-                JNotice(message, status = Status.NeedsYou, actionLabel = stringResource(R.string.inbox_retry), onAction = onRefresh)
-            }
+            sharedAccessory()
         },
     )
 }

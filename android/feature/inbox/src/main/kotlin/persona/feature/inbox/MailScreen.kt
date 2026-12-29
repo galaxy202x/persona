@@ -286,7 +286,7 @@ private fun MailDetail(
                 item("summary") { JNotice(summary, Modifier.padding(top = Tokens.Space.m), title = stringResource(R.string.inbox_ai_summary), icon = PhIcons.Sparkle) }
             }
             // The draft answers the newest message: editing or sending it shows that one first (selected = null).
-            if (record != null && !record.item.isDone && inboxOffersReply(record, MailAccess.Live) && record.canDraft != false) item("agent-draft") {
+            if (record != null && !record.item.isDone && inboxOffersReply(record, MailAccess.Live)) item("agent-draft") {
                 AgentDraftCard(record, composers, navigator, repository = repository, keepComposer = true,
                     onEdit = { selected = null; replyTarget = loadedTarget; replying = true },
                     onSend = { selected = null; replyTarget = loadedTarget; confirmSend = true })
@@ -405,7 +405,7 @@ private fun MailDetail(
                 else confirmSend = true
             }, placeholder = stringResource(R.string.inbox_reply_placeholder), sendEnabled = !loading &&
                 (!reply.targetChanged || (loadedTarget != null && message?.uid == loadedTarget?.uid && error == null)))
-            InboxAiDraftRow(repository, route.itemId, composer)
+            if (record == null || inboxSupportsDraftReply(record, MailAccess.Live)) InboxAiDraftRow(repository, route.itemId, composer)
         }
         }
     }

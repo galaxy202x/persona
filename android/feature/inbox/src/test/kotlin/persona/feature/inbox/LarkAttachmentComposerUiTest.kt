@@ -1,5 +1,6 @@
 package persona.feature.inbox
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -20,10 +21,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -32,6 +37,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +62,7 @@ import persona.core.contracts.api.LarkAttachmentUpload
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.LocalHubFeatures
 import persona.core.designsystem.PersonaTheme
+import persona.core.domain.inbox.InboxItem
 import persona.core.hub.HubError
 import persona.core.hub.HubFailure
 import persona.core.inbox.*
@@ -180,6 +187,111 @@ class LarkAttachmentComposerUiTest {
         assertEquals("diagram.jpg", repo.uploads.single().second.name)
         assertTrue(repo.textReplies.isEmpty())
         assertTrue(repo.latestRefreshes >= 1)
+    }
+
+    @Test fun readOnlyLarkRecordHidesReplyComposerAndAttachmentsWhileKeepingNonReplyAccessories() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = RecordingInboxRepo()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val composers = ReplyComposers(repo, scope)
+        val composer = composers.get(ReplyTarget.Lark("oc_ro"))
+        val attachments = LarkAttachmentDraftController()
+        attachments.addStaged(listOf(stagedFile("f1", "spec.pdf", 12_345L)))
+        val record = InboxRecord(
+            InboxItem("lark:ro", kind = "dm", title = "Announcement", summary = "Read-only summary."),
+            source = "lark",
+            feedId = "oc_ro",
+            canReply = false,
+            canDraft = false,
+            agent = InboxAgent("drafted", draft = "Hidden draft."),
+        )
+
+        rule.setContent {
+            val reply by composer.state.collectAsStateWithLifecycle()
+            CompositionLocalProvider(LocalHubFeatures provides setOf(LARK_ATTACHMENTS_FEATURE, LARK_ATTACHMENT_REPLY_FEATURE)) {
+                PersonaTheme(darkTheme = false, reduceMotion = true) {
+                    LarkConversationBottomBar(
+                        repository = repo,
+                        route = LarkRoute("oc_ro", "lark:ro"),
+                        title = "Announcement",
+                        conversation = LarkConversation(title = "Announcement", isGroup = true, verified = true),
+                        record = record,
+                        composer = composer,
+                        composers = composers,
+                        reply = reply,
+                        navigator = navigator,
+                        refreshing = false,
+                        error = "Sync failed",
+                        readRetry = null,
+                        onReadRetryChange = {},
+                        onDraft = {},
+                        onHandOff = {},
+                        onEditingDraftChange = {},
+                        onRefresh = {},
+                        attachmentController = attachments,
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onAllNodesWithTag("inbox-reply-field").assertCountEquals(0)
+        rule.onAllNodesWithTag("lark.attach.tray").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Send").assertCountEquals(0)
+        rule.onAllNodesWithText(context.getString(R.string.inbox_ai_draft)).assertCountEquals(0)
+        rule.onAllNodesWithText("Hidden draft.", substring = true).assertCountEquals(0)
+        rule.onNodeWithText("Read-only summary.").assertExists()
+        rule.onNodeWithText("Sync failed").assertExists()
+        rule.onNodeWithText(context.getString(R.string.inbox_hand_to_ai)).assertExists()
+    }
+
+    @Test fun larkRecordWithCanReplyTrueAndCanDraftFalseKeepsComposerAndExistingAgentDraftCard() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = RecordingInboxRepo()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val composers = ReplyComposers(repo, scope)
+        val composer = composers.get(ReplyTarget.Lark("oc_guarded"))
+        val record = InboxRecord(
+            InboxItem("lark:guarded", kind = "dm", title = "Policy Chat"),
+            source = "lark",
+            feedId = "oc_guarded",
+            canReply = true,
+            canDraft = false,
+            agent = InboxAgent("drafted", draft = "Suggested Lark reply."),
+        )
+
+        rule.setContent {
+            val reply by composer.state.collectAsStateWithLifecycle()
+            CompositionLocalProvider(LocalHubFeatures provides setOf(LARK_ATTACHMENTS_FEATURE, LARK_ATTACHMENT_REPLY_FEATURE)) {
+                PersonaTheme(darkTheme = false, reduceMotion = true) {
+                    LarkConversationBottomBar(
+                        repository = repo,
+                        route = LarkRoute("oc_guarded", "lark:guarded"),
+                        title = "Policy Chat",
+                        conversation = LarkConversation(title = "Policy Chat", isGroup = true, verified = true),
+                        record = record,
+                        composer = composer,
+                        composers = composers,
+                        reply = reply,
+                        navigator = navigator,
+                        refreshing = false,
+                        error = null,
+                        readRetry = null,
+                        onReadRetryChange = {},
+                        onDraft = {},
+                        onHandOff = {},
+                        onEditingDraftChange = {},
+                        onRefresh = {},
+                    )
+                }
+            }
+        }
+        rule.waitUntil(3_000) {
+            !composer.state.value.loading &&
+                rule.onAllNodesWithText("Suggested Lark reply.", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithTag("inbox-reply-field").assertExists()
+        rule.onNodeWithText("Suggested Lark reply.", substring = true).assertExists()
+        rule.onAllNodesWithText(context.getString(R.string.inbox_ai_draft)).assertCountEquals(0)
     }
 
     @Test fun textAndAttachmentMixedSendAndThreadRoutePassthroughWork() {
