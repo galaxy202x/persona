@@ -196,9 +196,9 @@ function ConversationProgress({ id, initialSubtask }: { id: string; initialSubta
     items.filter((item) => item.state === state).map((item) => ({ ...item, state })),
   );
   const reviewItems = items.filter((item) => item.state === "review").map((item) => ({ ...item, state: "review" as const }));
-  const shown = activeItems.length >= 2
-    ? activeItems.slice(0, 4)
-    : [...activeItems, ...reviewItems].slice(0, 2);
+  const pool = activeItems.length >= 2 ? activeItems : [...activeItems, ...reviewItems];
+  const shown = pool.slice(0, activeItems.length >= 2 ? 4 : 2);
+  const hiddenCount = pool.length - shown.length;
   const label = t("sidebar-row-hover.background_work");
   return <section aria-label={label} data-sidebar-hover-progress className="mt-3 border-t border-line pt-3 text-submeta leading-snug">
     <div className="flex items-baseline justify-between gap-2">
@@ -214,6 +214,11 @@ function ConversationProgress({ id, initialSubtask }: { id: string; initialSubta
         <span className={`shrink-0 ${progressStateTone(state)}`}>{progressStateLabel(state)}</span>
       </li>)}
     </ul>}
+    {hiddenCount > 0 && (
+      <p data-sidebar-hover-progress-more className="mt-1 text-submeta text-ink-3 tabular-nums">
+        {t("sidebar-row-hover.more_items", { count: hiddenCount })}
+      </p>
+    )}
   </section>;
 }
 

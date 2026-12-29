@@ -10,6 +10,7 @@
   "tool": "Tool",
   "workspace": "Workspace",
   "background_work": "Background work",
+  "more_items": "+{count} more",
   "task_count_one": "{count} task",
   "task_count_other": "{count} tasks"
 }

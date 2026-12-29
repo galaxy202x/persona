@@ -149,6 +149,55 @@ describe("sidebar row hover details", () => {
     }
   });
 
+  it("shows an overflow hint only when background progress items are truncated", async () => {
+    writeSidebarConversationTreeEnabled(true);
+    const chat = { ...session, session_id: "garden", title: "Herb garden", assistant: true, launcher: undefined, state: "idle" as const, status: "idle" };
+    let tasks: Array<{ id: string; title: string; state: string }> = [
+      { id: "a1", title: "Task 1", state: "needs_you" },
+      { id: "a2", title: "Task 2", state: "working" },
+      { id: "r1", title: "Review 1", state: "review" },
+      { id: "p1", title: "Planned 1", state: "planned" },
+    ];
+    vi.mocked(fetch).mockImplementation(async () => mockResponse({
+      directions: [{ id: chat.session_id, name: chat.title, running: true, tasks, sessions: [] }],
+    }));
+    await act(async () => { await readDirectionTreeOnce(); });
+    enter(render(<SessionRow {...common} s={chat} k="j:garden" to={{ name: "persona", sid: "garden" }} directionId="garden" workingMark />));
+    await dwell();
+
+    const progress = () => card()?.querySelector("[data-sidebar-hover-progress]");
+    const items = () => [...(progress()?.querySelectorAll("li") ?? [])];
+    const more = () => progress()?.querySelector("[data-sidebar-hover-progress-more]");
+
+    expect(items()).toHaveLength(2);
+    expect(more()).toBeNull();
+
+    tasks = [
+      { id: "a1", title: "Task 1", state: "needs_you" },
+      { id: "a2", title: "Task 2", state: "working" },
+      { id: "a3", title: "Task 3", state: "working" },
+      { id: "a4", title: "Task 4", state: "working" },
+      { id: "a5", title: "Task 5", state: "working" },
+      { id: "a6", title: "Task 6", state: "working" },
+      { id: "r1", title: "Review 1", state: "review" },
+      { id: "p1", title: "Planned 1", state: "planned" },
+    ];
+    await act(async () => { await refreshDirectionTree(); });
+    expect(items()).toHaveLength(4);
+    expect(more()?.textContent).toBe(t("sidebar-row-hover.more_items", { count: 2 }));
+
+    tasks = [
+      { id: "a1", title: "Task 1", state: "needs_you" },
+      { id: "r1", title: "Review 1", state: "review" },
+      { id: "r2", title: "Review 2", state: "review" },
+      { id: "r3", title: "Review 3", state: "review" },
+      { id: "p1", title: "Planned 1", state: "planned" },
+    ];
+    await act(async () => { await refreshDirectionTree(); });
+    expect(items()).toHaveLength(2);
+    expect(more()?.textContent).toBe(t("sidebar-row-hover.more_items", { count: 2 }));
+  });
+
   it("keeps Main chat and unpinned hover cards classic by default", async () => {
     const main = { ...session, assistant: true, session_id: "main", title: "Main chat", launcher: undefined };
     const garden = { ...main, session_id: "garden", title: "Herb garden" };
