@@ -2261,7 +2261,7 @@ const canApplyFeed = (conversation: string, scope: number, epoch: number) => epo
  *  a verdict read for a card dated before the watermark (the Today briefing at local midnight) must keep that early
  *  bound even if the queued read's own start is newer. */
 const earlierFeedSince = new Map<string, string>();
-const queuedFeedManagers = new Map<string, string>();
+const queuedFeedManagers = new Map<string, Map<string, string | undefined>>();
 
 function earliestFeedSince(...values: (string | undefined)[]): string | undefined {
   return values.filter((v): v is string => Boolean(v)).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
@@ -2279,12 +2279,20 @@ export async function loadFeed(conversation: string, { main = false, beforeAt, m
   const epoch = feedGeneration();
   const inFlight = loading.get(conversation);
   if (inFlight) {
-    if (beforeAt) {
-      const queued = earlierFeedSince.get(conversation);
-      if (!queued || Date.parse(beforeAt) < Date.parse(queued)) earlierFeedSince.set(conversation, beforeAt);
+    if (manager) {
+      let queued = queuedFeedManagers.get(conversation);
+      if (!queued) {
+        queued = new Map();
+        queuedFeedManagers.set(conversation, queued);
+      }
+      queued.set(manager, earliestFeedSince(queued.get(manager), beforeAt));
+    } else {
+      if (beforeAt) {
+        const queued = earlierFeedSince.get(conversation);
+        if (!queued || Date.parse(beforeAt) < Date.parse(queued)) earlierFeedSince.set(conversation, beforeAt);
+      }
+      again.add(conversation);
     }
-    if (manager) queuedFeedManagers.set(conversation, manager);
-    again.add(conversation);
     if (waitForInFlight) return inFlight;
     return;
   }
@@ -2293,25 +2301,36 @@ export async function loadFeed(conversation: string, { main = false, beforeAt, m
     let nextManager = manager;
     try {
       do {
-        again.delete(conversation);
         const floor = feedClearFloor(conversation);
-        const early = earliestFeedSince(nextBeforeAt, earlierFeedSince.get(conversation));
-        const targetManager = queuedFeedManagers.get(conversation) ?? nextManager;
-        earlierFeedSince.delete(conversation);
-        queuedFeedManagers.delete(conversation);
-        nextBeforeAt = undefined;
-        nextManager = undefined;
+        const queuedManagers = queuedFeedManagers.get(conversation);
+        const firstQueued = nextManager === undefined && nextBeforeAt === undefined ? queuedManagers?.entries().next() : undefined;
+        let early: string | undefined;
+        let targetManager: string | undefined;
+        if (queuedManagers && firstQueued && !firstQueued.done) {
+          const [queuedManager, queuedBeforeAt] = firstQueued.value;
+          queuedManagers.delete(queuedManager);
+          if (queuedManagers.size === 0) queuedFeedManagers.delete(conversation);
+          targetManager = queuedManager;
+          early = queuedBeforeAt;
+        } else {
+          again.delete(conversation);
+          early = earliestFeedSince(nextBeforeAt, earlierFeedSince.get(conversation));
+          targetManager = nextManager;
+          earlierFeedSince.delete(conversation);
+          nextBeforeAt = undefined;
+          nextManager = undefined;
+        }
         try {
           await readFeedPages(conversation, { main, beforeAt: early, manager: targetManager });
         } catch {
           // A clear can invalidate an in-flight cursor. Only a newer boundary needs the queued refresh.
           if (floor === feedClearFloor(conversation)) break;
         }
-      } while (epoch === feedEpoch && again.has(conversation));
+      } while (epoch === feedEpoch && (again.has(conversation) || (queuedFeedManagers.get(conversation)?.size ?? 0) > 0));
     } finally {
-      earlierFeedSince.delete(conversation);
-      queuedFeedManagers.delete(conversation);
       if (epoch === feedEpoch) {
+        earlierFeedSince.delete(conversation);
+        queuedFeedManagers.delete(conversation);
         again.delete(conversation);
         loading.delete(conversation);
         received(st.feeds[conversation] ?? [], undefined, false, false, true, "preserve");
@@ -2381,7 +2400,7 @@ async function readFeedPages(conversation: string, { beforeClear = false, signal
       return;
     }
     floor = currentFloor;
-    if (!beforeClear && cachedTail === undefined) feedReads.set(conversation, null);
+    if (!beforeClear && !beforeAt && cachedTail === undefined) feedReads.set(conversation, null);
     applyFeedPage(conversation, res, readingAt, owner, { beforeClear });
     const nextWatermark = timeNs(res.watermark);
     if (tail && nextWatermark !== null && nextWatermark >= (timeNs(watermark) ?? 0n)) watermark = res.watermark;

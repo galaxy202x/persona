@@ -416,4 +416,51 @@ describe("dismiss a task-progress reply draft", () => {
     expect(needs()).toHaveLength(0);
     expect(getFeedState().feeds[draft.conversation][0]).toEqual(filed);
   });
+
+  it("refreshes every queued manager when concurrent itemless 409 conflicts share an in-flight loadFeed", async () => {
+    let finishFirst!: (value: unknown) => void;
+    const secondDraft: FeedItem = {
+      ...draft,
+      id: "demo-draft-tertiary",
+      ref: "demo-inbox-tertiary",
+      at: "2026-11-10T08:02:00Z",
+      body: { ...draft.body, draft: "Second manager draft" },
+    };
+    const filedFirst: FeedItem = { ...draft, body: { ...draft.body, filed_at: "2026-11-10T08:03:00Z" } };
+    const filedSecond: FeedItem = { ...secondDraft, body: { ...secondDraft.body, filed_at: "2026-11-10T08:04:00Z" } };
+    push({ ...draft, body: { ...draft.body } }, "demo-secondary");
+    push({ ...secondDraft, body: { ...secondDraft.body } }, "demo-tertiary");
+    chooseManager("demo-other");
+    let feedCalls = 0;
+    api.mockImplementation(async (path: string, opts?: { headers?: Record<string, string> }) => {
+      if (path.endsWith("/dismiss")) {
+        throw new ApiError(409, "Draft changed", { code: "task_draft_stale", error: "Draft changed" });
+      }
+      if (path.includes("/assistant/conversations/") && path.includes("/feed")) {
+        feedCalls++;
+        if (feedCalls === 1) return new Promise((resolve) => { finishFirst = resolve; });
+        const owner = opts?.headers?.["X-Persona-Manager"];
+        if (owner === "demo-secondary") return { items: [filedFirst] };
+        if (owner === "demo-tertiary") return { items: [filedSecond] };
+        return { items: [] };
+      }
+      return {};
+    });
+    const firstRead = loadFeed(draft.conversation);
+    await vi.waitFor(() => expect(finishFirst).toBeTypeOf("function"));
+    const dismissingFirst = dismissMessage(draft);
+    const dismissingSecond = dismissMessage(secondDraft);
+    await vi.waitFor(() => expect(api.mock.calls.filter(([path]) => path.endsWith("/dismiss"))).toHaveLength(2));
+    finishFirst({ items: [] });
+    await Promise.all([firstRead, dismissingFirst, dismissingSecond]);
+    const feedRequests = api.mock.calls.filter(([path]) => path.includes("/assistant/conversations/") && path.includes("/feed"));
+    expect(feedRequests).toHaveLength(3);
+    expect(feedRequests[1][0]).toContain(`since=${encodeURIComponent("2026-11-10T07:59:59.999Z")}`);
+    expect(feedRequests[1][1]).toEqual(expect.objectContaining({ headers: { "X-Persona-Manager": "demo-secondary" } }));
+    expect(feedRequests[2][0]).toContain(`since=${encodeURIComponent("2026-11-10T08:01:59.999Z")}`);
+    expect(feedRequests[2][1]).toEqual(expect.objectContaining({ headers: { "X-Persona-Manager": "demo-tertiary" } }));
+    expect(needs()).toHaveLength(0);
+    expect(getFeedState().feeds[draft.conversation].find((it) => it.id === draft.id)).toEqual(filedFirst);
+    expect(getFeedState().feeds[draft.conversation].find((it) => it.id === secondDraft.id)).toEqual(filedSecond);
+  });
 });

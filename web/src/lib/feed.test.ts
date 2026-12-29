@@ -273,6 +273,18 @@ describe("negotiated feed windows", () => {
     expect(queries).toEqual(["?paginate=1", "?cursor=legacy-cursor&snapshot=0", `?paginate=1&since=${encodeURIComponent(later.at)}`]);
   });
 
+  it("keeps feed_tail available after an initial beforeAt read on an uninitialized conversation", async () => {
+    const conversation = "tail-before-at-init";
+    const replies = [
+      { items: [item(conversation, "older-verdict", "10")], next_cursor: "" },
+      { items: [item(conversation, "recent-tail", "30")], watermark: at("31"), older_cursor: "history" },
+    ];
+    const queries = setup(conversation, () => Response.json(replies.shift()));
+    await loadFeed(conversation, { beforeAt: at("05"), manager: manager.id });
+    await loadFeed(conversation);
+    expect(queries).toEqual([`?paginate=1&since=${encodeURIComponent(at("05"))}`, "?tail=200&plans=ref"]);
+  });
+
   it("exposes the authoritative clear floor and notifies only when it advances", () => {
     const conversation = "tail-clear-floor-listeners";
     const first = "2026-11-10T08:35:00.123456789Z";
