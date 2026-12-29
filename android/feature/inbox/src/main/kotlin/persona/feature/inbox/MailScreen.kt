@@ -221,12 +221,14 @@ private fun MailDetail(
         },
         bottomBar = {
             message?.let { mail ->
-                val canReply = !busy && !loading && mail.uid == reference?.uids?.lastOrNull()
+                val replyAllowed = record == null || inboxOffersReply(record, MailAccess.Live)
+                val draftAllowed = record == null || inboxSupportsDraftReply(record, MailAccess.Live)
+                val canReply = !busy && !loading && mail.uid == reference?.uids?.lastOrNull() && replyAllowed
                 InboxAiActions(onDraft = { replyTarget = loadedTarget; replying = true }, onHandOff = { handingOff = true },
                     modifier = Modifier.imePadding().padding(Tokens.Space.m),
                     primaryAction = JAction(stringResource(R.string.inbox_mail_reply), PhIcons.ArrowBendUpLeft, enabled = canReply) {
                         replyTarget = loadedTarget; replying = true
-                    }, draftEnabled = canReply)
+                    }, draftEnabled = canReply && draftAllowed, showDraft = draftAllowed)
             }
         }) {
         item("status") {
@@ -284,7 +286,7 @@ private fun MailDetail(
                 item("summary") { JNotice(summary, Modifier.padding(top = Tokens.Space.m), title = stringResource(R.string.inbox_ai_summary), icon = PhIcons.Sparkle) }
             }
             // The draft answers the newest message: editing or sending it shows that one first (selected = null).
-            if (record != null && !record.item.isDone) item("agent-draft") {
+            if (record != null && !record.item.isDone && inboxOffersReply(record, MailAccess.Live) && record.canDraft != false) item("agent-draft") {
                 AgentDraftCard(record, composers, navigator, repository = repository, keepComposer = true,
                     onEdit = { selected = null; replyTarget = loadedTarget; replying = true },
                     onSend = { selected = null; replyTarget = loadedTarget; confirmSend = true })

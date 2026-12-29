@@ -163,12 +163,16 @@ fun LarkMomentsScreen(
         },
         bottomBar = {
             if (record != null) {
+                val mailAccess = LocalMailAccess.current
+                val replyAllowed = inboxOffersReply(record, mailAccess)
+                val draftAllowed = inboxSupportsDraftReply(record, mailAccess)
                 InboxAiActions(
                     onDraft = { drafting = true },
                     onHandOff = { handingOff = true },
                     modifier = Modifier.imePadding().padding(Tokens.Space.m),
-                    primaryAction = JAction(stringResource(R.string.inbox_moments_comment), PhIcons.ArrowBendUpLeft) { drafting = true },
-                    draftEnabled = true,
+                    primaryAction = JAction(stringResource(R.string.inbox_moments_comment), PhIcons.ArrowBendUpLeft, enabled = replyAllowed) { drafting = true },
+                    draftEnabled = draftAllowed,
+                    showDraft = draftAllowed,
                 )
             }
         },
@@ -192,11 +196,14 @@ fun LarkMomentsScreen(
 
         if (record != null && !record.item.isDone) {
             item("agent-draft") {
-                AgentDraftCard(
-                    record, composers, navigator, repository = repository, keepComposer = true,
-                    onEdit = { drafting = true },
-                    onSend = { confirmSend = true }
-                )
+                val mailAccess = LocalMailAccess.current
+                if (inboxOffersReply(record, mailAccess) && record.canDraft != false) {
+                    AgentDraftCard(
+                        record, composers, navigator, repository = repository, keepComposer = true,
+                        onEdit = { drafting = true },
+                        onSend = { confirmSend = true }
+                    )
+                }
             }
         }
 

@@ -260,6 +260,8 @@ data class InboxItem(
     val follow: InboxFollow? = null,
     val now: String? = null,
     @SerialName("linked_tasks") val linkedTasks: List<InboxLinkedTask> = emptyList(),
+    @SerialName("can_reply") val canReply: Boolean? = null,
+    @SerialName("can_draft") val canDraft: Boolean? = null,
 )
 
 @KeepGeneratedSerializer

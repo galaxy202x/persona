@@ -37,6 +37,7 @@ internal fun InboxAiActions(
     primaryAction: JAction? = null,
     draftEnabled: Boolean = true,
     showHandOff: Boolean = true,
+    showDraft: Boolean = true,
 ) {
     val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.InboxDetail)
     val handOff = JAction(stringResource(R.string.inbox_hand_to_ai), PhIcons.Robot, onClick = onHandOff)
@@ -46,13 +47,13 @@ internal fun InboxAiActions(
         modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
     ) {
-        JChip(stringResource(R.string.inbox_ai_draft), icon = PhIcons.Sparkle, onClick = { if (draftEnabled) onDraft() })
+        if (showDraft) JChip(stringResource(R.string.inbox_ai_draft), icon = PhIcons.Sparkle, onClick = { if (draftEnabled) onDraft() })
         if (pinned) JChip(handOff.label, icon = handOff.icon, onClick = onHandOff)
         InboxDetailMore(moved)
     } else {
         DecisionButtons(primary = primaryAction, modifier = modifier,
             secondary = handOff.takeIf { pinned },
-            more = listOf(JAction(stringResource(R.string.inbox_ai_draft), PhIcons.Sparkle, enabled = draftEnabled, onClick = onDraft)))
+            more = if (showDraft) listOf(JAction(stringResource(R.string.inbox_ai_draft), PhIcons.Sparkle, enabled = draftEnabled, onClick = onDraft)) else emptyList())
         InboxDetailMore(moved)
     }
 }

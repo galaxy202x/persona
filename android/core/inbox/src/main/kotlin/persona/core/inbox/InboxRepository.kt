@@ -357,6 +357,10 @@ data class InboxRecord(
     val event: persona.core.contracts.InboxEventFields = persona.core.contracts.InboxEventFields.None,
     /** The manager whose inbox it is, in the hub's merged list (docs/protocol/protocol.md「Per-manager routing」); null: the default. */
     val manager: String? = null,
+    /** Hub-decided reply affordance (`can_reply`, #19151); null when omitted by an older hub. */
+    val canReply: Boolean? = null,
+    /** Hub-decided AI draft reply affordance (`can_draft`, #19151); null when omitted by an older hub. */
+    val canDraft: Boolean? = null,
 ) {
     /** A hub connector's item (not Feishu's, not mail): it opens as its connector's thread. */
     val isConnector: Boolean get() = connector != null && !isLark && !isMail && moment == null

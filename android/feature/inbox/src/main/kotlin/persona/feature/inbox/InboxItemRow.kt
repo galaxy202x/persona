@@ -112,7 +112,7 @@ internal fun InboxItemRow(record: InboxRecord, repository: InboxRepository, navi
                 if (nowText == null) oldMark?.let { EventRowMark(it) }
                 folderBadgePath?.let { InboxRowFolderBadge(it) }
                 taskProgress?.let { InboxRowTaskProgressLine(it) }
-                if (!effectiveDone && LocalMailAccess.current.offersReply(record)) AgentDraftCard(record, composers, navigator, repository = repository)
+                if (!effectiveDone && inboxOffersReply(record, LocalMailAccess.current) && record.canDraft != false) AgentDraftCard(record, composers, navigator, repository = repository)
             })
     }
 }

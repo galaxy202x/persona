@@ -93,10 +93,15 @@ fun InboxItemExtensionScreen(
                 item("item-summary") { JNotice(summary, Modifier.padding(bottom = Tokens.Space.s), title = stringResource(R.string.inbox_ai_summary), icon = PhIcons.Sparkle) }
             }
             item("item-ai") {
-                InboxAiActions(onDraft = { drafting = true }, onHandOff = { handingOff = true }, showHandOff = !record.isAssistantRow)
+                val mailAccess = LocalMailAccess.current
+                InboxAiActions(onDraft = { drafting = true }, onHandOff = { handingOff = true }, showHandOff = !record.isAssistantRow,
+                    showDraft = inboxSupportsDraftReply(record, mailAccess))
             }
             if (!record.item.isDone) item("item-agent-draft") {
-                AgentDraftCard(record, composers, navigator, repository = repository, onEdit = { drafting = true }, keepComposer = true)
+                val mailAccess = LocalMailAccess.current
+                if (inboxOffersReply(record, mailAccess) && record.canDraft != false) {
+                    AgentDraftCard(record, composers, navigator, repository = repository, onEdit = { drafting = true }, keepComposer = true)
+                }
             }
         }
         error?.let { message ->

@@ -60,9 +60,24 @@ internal fun rememberInboxHandOffBarModel(repository: InboxRepository, itemId: S
     return remember(repository, itemId, scope, resources) { InboxHandOffBarModel(itemId, repository, scope, resources) }
 }
 
-/** The existing reply sheet supports Lark, mail, and connectors that explicitly accept replies. */
-internal fun inboxSupportsDraftReply(record: InboxRecord, mail: MailAccess = MailAccess.Live): Boolean =
-    mail.offersReply(record) && (record.isLark || record.isMail || record.connector?.canReply == true)
+/**
+ * Whether a reply to [record] can go out on this hub: enforces [MailAccess.offersReply] while the hub's mail module
+ * is off (#15995) and respects an explicit `can_reply: false` from the hub (#19151).
+ */
+internal fun inboxOffersReply(record: InboxRecord, mail: MailAccess = MailAccess.Live): Boolean =
+    mail.offersReply(record) && record.canReply != false
+
+/**
+ * Whether "Draft reply" is offered for [record]: enforces [MailAccess.offersReply] while the hub's mail module is
+ * off (#15995), respects the hub's `can_reply` / `can_draft` offers (#19151) when present, and falls back to the
+ * legacy source rule (Lark, mail, or a connector that accepts replies) when omitted by an older hub.
+ */
+internal fun inboxSupportsDraftReply(record: InboxRecord, mail: MailAccess = MailAccess.Live): Boolean {
+    if (!inboxOffersReply(record, mail)) return false
+    record.canDraft?.let { return it }
+    record.canReply?.let { return it }
+    return record.isLark || record.isMail || record.connector?.canReply == true
+}
 
 /**
  * Whether a reply to [record] can be sent on this hub: always, except to a mail while the hub's mail module is off

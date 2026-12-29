@@ -219,9 +219,10 @@ internal fun LarkConversationBottomBar(
             if (senderSelection.hasOptions || senderSelection.loading) OutboundSenderPicker(senders, enabled = reply.canEdit && !attachmentState.sending, compact = true)
             // Opened in place of the item's extension page, which broke: one line with "Retry" (inbox_item, #1683).
             InboxExtensionNotice(route.itemId, route, Modifier)
-            record?.let { InboxAiActions(onDraft = onDraft, onHandOff = onHandOff) }
+            val mailAccess = LocalMailAccess.current
+            record?.let { InboxAiActions(onDraft = onDraft, onHandOff = onHandOff, showDraft = inboxSupportsDraftReply(it, mailAccess)) }
             record?.item?.summary?.let { Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-            if (record != null && !record.item.isDone) AgentDraftCard(record, composers, navigator, onEditingChange = onEditingDraftChange,
+            if (record != null && !record.item.isDone && inboxOffersReply(record, mailAccess) && record.canDraft != false) AgentDraftCard(record, composers, navigator, onEditingChange = onEditingDraftChange,
                 repository = repository, onEdit = onDraft, keepComposer = true)
             if (conversation.loading || refreshing || conversation.loadingNewer) JChip(stringResource(R.string.inbox_lark_loading_messages), status = Status.Working)
             readRetry?.let { captured -> JNotice(stringResource(R.string.inbox_conversations_read_failed),

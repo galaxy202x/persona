@@ -292,8 +292,8 @@ fun InboxEventScreen(
                 }
             }
         }
-        // A suggested reply to a mail cannot be sent while the hub's mail module is off (#15995): it is not offered.
-        val suggestion = record.event.suggestion?.takeUnless { it.kind == "reply" && !mailAccess.offersReply(record) }
+        // A suggested reply cannot be sent while the hub's mail module is off (#15995) or when can_reply is false (#19151).
+        val suggestion = record.event.suggestion?.takeUnless { it.kind == "reply" && !inboxOffersReply(record, mailAccess) }
         if (nowText != null) item("event-state") {
             EventStateLine(EventMark.Now(nowText, inboxNowStatus(nowKey), problem = nowKey == "failed",
                 key = nowKey), Modifier.padding(bottom = Tokens.Space.s), stateActions)
