@@ -4,6 +4,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -17,6 +20,7 @@ import persona.core.contracts.Item
 import persona.core.contracts.ItemsEvent
 import persona.core.contracts.ItemsResponse
 import persona.core.contracts.SessionKey
+import persona.core.contracts.api.ChatSnapshot
 
 class DirectionClearSuccessorOrderTest {
     private val h1 = "logical:seg-1"
@@ -233,6 +237,57 @@ class DirectionClearSuccessorOrderTest {
                 assertEquals("2026-12-29T06:00:00Z", env.snapshot.get().clearFloorAt)
                 assertEquals(CachedChat(emptyList(), h2, 1, false), cache.saved)
             }
+        }
+    }
+
+    @Test
+    fun lateFirstH2ReceiptAfterIdleEntryEvictionPreservesH3() = runBlocking {
+        listOf(false, true).forEach { asynchronous ->
+            val key = SessionKey("mac-1", "dc-evict-late-h2-${if (asynchronous) "async" else "sync"}")
+            val (h1Item, h2Item, h3Item1, h3Item2) = listOf(item(1, "H1 old"), item(1, "H2 mid"), item(1, "H3 one"), item(2, "H3 two"))
+            val disk = java.util.concurrent.ConcurrentHashMap<SessionKey, CachedChat>()
+            val cache = object : ChatItemsCache {
+                override suspend fun load(session: SessionKey) = disk[session] ?: CachedChat()
+                override suspend fun save(session: SessionKey, snapshot: CachedChat) { disk[session] = snapshot }
+            }
+            val job = SupervisorJob(); val scope = CoroutineScope(job + Dispatchers.Unconfined)
+            val keyEntries = AtomicInteger(0); val connection = FakeConnection()
+            val transport = FakeChatTransport().apply { fetch = { ItemsResponse(items = listOf(h1Item), history = h1, fromSeq = 1, toSeq = 1, hasMore = false) } }
+            val repo = HubChatRepository(transport, connection, cache, FakeSessions(), scope, continuityFactory = { chat, onApplied ->
+                if (chat == key.path) keyEntries.incrementAndGet()
+                GatedContinuityAdapter(chat, asynchronous = asynchronous, onApplied = onApplied, frameScope = scope)
+            })
+            val snapshot = AtomicReference(ChatSnapshot())
+            var observer = scope.launch { repo.observe(key).collect { snapshot.set(it) } }
+            try {
+                awaitCondition { snapshot.get().history == h1 && snapshot.get().items == listOf(h1Item) }
+                connection.events.emit(backlogEvent(key, h2, h2Item))
+                awaitCondition { snapshot.get().history == h2 && snapshot.get().items == listOf(h2Item) }
+                connection.events.emit(backlogEvent(key, h3, h3Item1))
+                awaitCondition { snapshot.get().history == h3 && disk[key]?.history == h3 && disk[key]?.items == listOf(h3Item1) }
+                assertEquals(1, keyEntries.get())
+                observer.cancelAndJoin()
+                repeat(4) { i ->
+                    val filler = SessionKey("mac-1", "dc-filler-$asynchronous-$i"); val fillerHistory = "logical:filler-$i"
+                    transport.fetch = { ItemsResponse(items = listOf(item(1, "f")), history = fillerHistory, fromSeq = 1, toSeq = 1, hasMore = false) }
+                    val ready = AtomicReference(false)
+                    val obs = scope.launch { repo.observe(filler).collect { if (it.verified && it.history == fillerHistory) ready.set(true) } }
+                    awaitCondition { ready.get() }; obs.cancelAndJoin()
+                }
+                val h3Fetches = AtomicInteger(0)
+                transport.fetch = { h3Fetches.incrementAndGet(); ItemsResponse(items = listOf(h3Item1), history = h3, fromSeq = 1, toSeq = 1, hasMore = false) }
+                repo.applyDirectionClear(key, acceptedDirectionClearReceipt(2L, h2, 10, "2026-12-29T06:00:00Z"))
+                assertEquals(2, keyEntries.get())
+                assertEquals(h3, disk[key]?.history); assertEquals(listOf(h3Item1), disk[key]?.items)
+                snapshot.set(ChatSnapshot()); observer = scope.launch { repo.observe(key).collect { snapshot.set(it) } }
+                awaitCondition { h3Fetches.get() >= 1 && snapshot.get().verified && snapshot.get().history == h3 && snapshot.get().items == listOf(h3Item1) }
+                assertEquals(0, snapshot.get().clearFloorSeq); assertEquals("2026-12-29T06:00:00Z", snapshot.get().clearFloorAt)
+                connection.events.emit(ItemsEvent(key.machineId, key.sessionId, items = listOf(h3Item2), history = h3, fromSeq = 1, toSeq = 2, backlog = false))
+                awaitCondition { snapshot.get().items == listOf(h3Item1, h3Item2) && snapshot.get().history == h3 }
+                connection.events.emit(backlogEvent(key, h1, h1Item)); connection.events.emit(backlogEvent(key, h2, h2Item))
+                delay(20)
+                assertEquals(h3, snapshot.get().history); assertEquals(listOf(h3Item1, h3Item2), snapshot.get().items)
+            } finally { observer.cancelAndJoin(); job.cancelAndJoin() }
         }
     }
 }

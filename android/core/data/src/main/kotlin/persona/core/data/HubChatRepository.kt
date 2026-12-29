@@ -79,8 +79,6 @@ class HubChatRepository(
         var subscribed = false
         var subscriptionReady = CompletableDeferred<Unit>()
         var seenHistory: String? = null
-        /** All non-blank histories observed for this entry in first-observation order; guarded by [lock]. */
-        val seenHistories = LinkedHashSet<String>()
         var references = 0
         /** Active `applyDirectionClear` calls pinning this entry against idle eviction; guarded by [entries]. */
         var clearPinCount = 0
@@ -190,6 +188,8 @@ class HubChatRepository(
         java.util.concurrent.ConcurrentHashMap<SessionKey, persona.core.contracts.api.BackgroundFoldRequest>()
     /** Accepted turn-scoped clear boundaries keyed by session so delayed pre-clear reads cannot resurrect old items. */
     private val clearBoundaries = java.util.concurrent.ConcurrentHashMap<SessionKey, DirectionClearBoundary>()
+    /** First-observation history order per session; shares [clearBoundaries] lifetime across entry eviction. */
+    private val observedHistories = java.util.concurrent.ConcurrentHashMap<SessionKey, LinkedHashSet<String>>()
 
     override suspend fun setBackgroundFoldRequest(session: SessionKey, enabled: Boolean) =
         setBackgroundFoldPolicy(session, persona.core.contracts.api.BackgroundFoldRequest.Legacy(enabled))
@@ -798,7 +798,7 @@ class HubChatRepository(
                         receipt = receipt,
                         previous = previous,
                         previousHistory = currentHistory,
-                        seenHistories = entry.seenHistories,
+                        seenHistories = observedHistoriesSnapshot(session),
                     ) ?: return@withLock null
                     val next = resolution.boundary
                     val cleared = ContinuityAdapter.State(
@@ -995,7 +995,14 @@ class HubChatRepository(
     }
 
     private fun recordSeenHistoryLocked(entry: Entry, history: String?) {
-        if (!history.isNullOrBlank()) entry.seenHistories.add(history)
+        val value = history?.takeIf(String::isNotBlank) ?: return
+        val seen = observedHistories.computeIfAbsent(entry.key) { LinkedHashSet() }
+        synchronized(seen) { seen.add(value) }
+    }
+
+    private fun observedHistoriesSnapshot(key: SessionKey): LinkedHashSet<String> {
+        val seen = observedHistories[key] ?: return LinkedHashSet()
+        return synchronized(seen) { LinkedHashSet(seen) }
     }
 
     private fun advanceClearBoundary(key: SessionKey, nextHistory: String?) {
