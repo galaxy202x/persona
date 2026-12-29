@@ -1,7 +1,10 @@
 package persona.core.data
 
 import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,6 +15,7 @@ import persona.core.contracts.Item
 import persona.core.contracts.ItemsEvent
 import persona.core.contracts.ItemsResponse
 import persona.core.contracts.SessionKey
+import persona.core.contracts.TailBranch
 
 class DirectionClearBoundaryAndReplayTest {
     private val h1 = "logical:seg-1"
@@ -152,6 +156,7 @@ class DirectionClearBoundaryAndReplayTest {
             env.repository.applyDirectionClear(key, h2Receipt)
             awaitCondition { env.snapshot.get().history == h2 && env.snapshot.get().items.isEmpty() }
 
+            env.transport.fetch = { ItemsResponse(items = listOf(h3Item), history = h3, fromSeq = 1, toSeq = 1, hasMore = false) }
             env.connection.events.emit(
                 ItemsEvent(
                     machineId = key.machineId,
@@ -212,6 +217,53 @@ class DirectionClearBoundaryAndReplayTest {
                 "Replay must preserve live draft content",
                 env.snapshot.get().items.any { it.text == "Live post-clear reply" },
             )
+        }
+    }
+
+    @Test
+    fun syncStaleTailBranchesMixedPageStartedBeforeClearDoesNotLeakAfterFailedRefresh() = runBlocking {
+        val key = SessionKey("mac-1", "dc-sync-tail-branches-race")
+        val pre1 = item(1, "H1 question")
+        val pre2 = item(2, "H1 answer")
+        val post11 = item(11, "Post-clear prompt")
+        val staleBranch = TailBranch(branchId = "br-stale", groupId = "bg-stale", anchorItemId = "2#0", kind = "rewind", itemCount = 1)
+        withObservedDirectionClearRepo(
+            key = key,
+            initialResponse = ItemsResponse(items = listOf(pre1, pre2), history = h1, fromSeq = 1, toSeq = 2, hasMore = false),
+            continuityFactory = { scope, chat, onApplied ->
+                GatedContinuityAdapter(chat, asynchronous = false, onApplied = onApplied, frameScope = scope)
+            },
+        ) { env ->
+            awaitCondition { env.snapshot.get().history == h1 && env.snapshot.get().items.size == 2 }
+            val fetchEntered = CompletableDeferred<Unit>()
+            val fetchGate = CompletableDeferred<Unit>()
+            env.transport.fetch = {
+                fetchEntered.complete(Unit)
+                fetchGate.await()
+                ItemsResponse(
+                    items = listOf(pre1, pre2, post11),
+                    history = h1,
+                    fromSeq = 1,
+                    toSeq = 11,
+                    hasMore = false,
+                    tailBranches = listOf(staleBranch),
+                )
+            }
+            val reloadJob = env.scope.launch { env.repository.retryLatest(key) }
+            withTimeout(5_000) { fetchEntered.await() }
+
+            env.repository.applyDirectionClear(key, acceptedDirectionClearReceipt(epoch = 2L, history = h1, clearFloorSeq = 10))
+            assertTrue(env.snapshot.get().items.isEmpty())
+            fetchGate.complete(Unit)
+            withTimeout(5_000) { reloadJob.join() }
+
+            assertEquals(listOf(post11.id), env.snapshot.get().items.map { it.id })
+            assertEquals(emptyList<TailBranch>(), env.snapshot.get().tailBranches)
+
+            env.transport.fetch = { throw IOException("simulated refresh failure") }
+            env.repository.retryLatest(key)
+            assertEquals(emptyList<TailBranch>(), env.snapshot.get().tailBranches)
+            assertEquals(listOf(post11.id), env.snapshot.get().items.map { it.id })
         }
     }
 }

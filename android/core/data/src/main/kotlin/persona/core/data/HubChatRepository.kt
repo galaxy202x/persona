@@ -234,11 +234,18 @@ class HubChatRepository(
                             val clearGen = entry.clearGeneration.get()
                             recordSeenHistoryLocked(entry, entry.reducer.history)
                             recordSeenHistoryLocked(entry, event.history)
-                            event.tailBranches?.let { branches ->
-                                val changed = entry.tailBranches != branches
-                                entry.tailBranches = branches
-                                entry.tailBranchesHistory = event.history ?: entry.reducer.history
-                                if (changed && entry.continuity.asynchronous) publish(entry)
+                            val preClearPush = event.items.isNotEmpty() &&
+                                clearBoundaries[entry.key]?.isPreClearForSameHistory(event.history, event.items, event.toSeq) == true
+                            if (!preClearPush) {
+                                event.tailBranches?.let { branches ->
+                                    val changed = applyTailBranchesLocked(
+                                        entry,
+                                        branches,
+                                        event.history ?: entry.reducer.history,
+                                        clearGen,
+                                    )
+                                    if (changed && entry.continuity.asynchronous) publish(entry)
+                                }
                             }
                             val unanchoredIncremental = !event.backlog && event.hasMore == null && !entry.anchored
                             when {
@@ -1789,6 +1796,21 @@ class HubChatRepository(
         return clearChanged
     }
 
+    private fun applyTailBranchesLocked(
+        entry: Entry,
+        branches: List<TailBranch>,
+        history: String?,
+        expectedClearGeneration: Long,
+    ): Boolean {
+        if (entry.clearGeneration.get() != expectedClearGeneration ||
+            clearBoundaries[entry.key]?.rejectsHistory(history) == true
+        ) return false
+        val changed = entry.tailBranches != branches
+        entry.tailBranches = branches
+        entry.tailBranchesHistory = history
+        return changed
+    }
+
     private suspend fun acceptAsync(
         entry: Entry,
         input: Input,
@@ -1992,8 +2014,7 @@ class HubChatRepository(
                             dispatch(entry, listOf(Action.FetchLatest()))
                             return@withLock
                         }
-                        entry.tailBranches = page.tailBranches
-                        entry.tailBranchesHistory = page.history
+                        applyTailBranchesLocked(entry, page.tailBranches, page.history, clearGen)
                         firstPageIn(entry)
                         // Degraded fallback page merges display items via Input.Older so covered & loadedOnce never
                         // advance, hasMore stays true whenever history start is unproven, pageError stays intact,
@@ -2018,8 +2039,7 @@ class HubChatRepository(
                             dispatch(entry, listOf(Action.FetchLatest()))
                             return@withLock
                         }
-                        entry.tailBranches = page.tailBranches
-                        entry.tailBranchesHistory = page.history
+                        applyTailBranchesLocked(entry, page.tailBranches, page.history, clearGen)
                         firstPageIn(entry)
                         val previousHistory = entry.reducer.history
                         recordSeenHistoryLocked(entry, previousHistory)
@@ -2081,8 +2101,7 @@ class HubChatRepository(
                 )
                 entry.lock.withLock {
                     if (entry.clearGeneration.get() != stamp.clearGeneration) return@withLock false
-                    entry.tailBranches = page.tailBranches
-                    entry.tailBranchesHistory = page.history
+                    applyTailBranchesLocked(entry, page.tailBranches, page.history, stamp.clearGeneration)
                     entry.partial = true
                     firstPageIn(entry)
                     if (entry.pageErrorKind != ItemsErrorKind.Unavailable) {
@@ -2105,13 +2124,8 @@ class HubChatRepository(
             } else {
                 queued = true
                 entry.lock.withLock {
-                    if (entry.clearGeneration.get() == stamp.clearGeneration &&
-                        clearBoundaries[entry.key]?.rejectsHistory(page.history) != true
-                    ) {
-                        val changed = entry.tailBranches != page.tailBranches
-                        entry.tailBranches = page.tailBranches
-                        entry.tailBranchesHistory = page.history
-                        if (changed) publish(entry)
+                    if (applyTailBranchesLocked(entry, page.tailBranches, page.history, stamp.clearGeneration)) {
+                        publish(entry)
                     }
                 }
                 if (result.actions != null) {
@@ -2331,8 +2345,7 @@ class HubChatRepository(
                                         return@withLock listOf(Action.FetchLatest())
                                     }
                                     if (page.tailBranches.isNotEmpty() || (page.history != null && page.history != entry.tailBranchesHistory)) {
-                                        entry.tailBranches = page.tailBranches
-                                        entry.tailBranchesHistory = page.history
+                                        applyTailBranchesLocked(entry, page.tailBranches, page.history, clearGen)
                                     }
                                     firstPageIn(entry)
                                     val effectiveHasMore = entry.reducer.hasMore != false || page.hasMore
@@ -2351,8 +2364,7 @@ class HubChatRepository(
                                         return@withLock listOf(Action.FetchLatest())
                                     }
                                     if (page.tailBranches.isNotEmpty() || (page.history != null && page.history != entry.tailBranchesHistory)) {
-                                        entry.tailBranches = page.tailBranches
-                                        entry.tailBranchesHistory = page.history
+                                        applyTailBranchesLocked(entry, page.tailBranches, page.history, clearGen)
                                     }
                                     firstPageIn(entry)
                                     val previousHistory = entry.reducer.history
@@ -2390,8 +2402,7 @@ class HubChatRepository(
                                     if (history != entry.reducer.history && page.history != entry.reducer.history) {
                                         return@withLock listOf(Action.FetchLatest())
                                     }
-                                    entry.tailBranches = page.tailBranches
-                                    entry.tailBranchesHistory = page.history
+                                    applyTailBranchesLocked(entry, page.tailBranches, page.history, clearGen)
                                     firstPageIn(entry)
                                     val effectiveHasMore = entry.reducer.hasMore != false || page.hasMore
                                     val result = acceptSyncLocked(entry, Input.Older(page.items, hasMore = effectiveHasMore))
@@ -2408,8 +2419,7 @@ class HubChatRepository(
                                     if (history != entry.reducer.history && page.history != entry.reducer.history) {
                                         return@withLock listOf(Action.FetchLatest())
                                     }
-                                    entry.tailBranches = page.tailBranches
-                                    entry.tailBranchesHistory = page.history
+                                    applyTailBranchesLocked(entry, page.tailBranches, page.history, clearGen)
                                     firstPageIn(entry)
                                     val previousHistory = entry.reducer.history
                                     recordSeenHistoryLocked(entry, previousHistory)
@@ -2475,8 +2485,7 @@ class HubChatRepository(
                     entry.lock.withLock {
                         if (entry.clearGeneration.get() != stamp.clearGeneration) return@withLock
                         if (action is Action.FetchLatest || page.tailBranches.isNotEmpty() || (page.history != null && page.history != entry.tailBranchesHistory)) {
-                            entry.tailBranches = page.tailBranches
-                            entry.tailBranchesHistory = page.history
+                            applyTailBranchesLocked(entry, page.tailBranches, page.history, stamp.clearGeneration)
                         }
                         entry.partial = true
                         firstPageIn(entry)
@@ -2493,16 +2502,11 @@ class HubChatRepository(
                 val result = queuePageAsync(entry, stamp, page, input, reloadOrLatest = action is Action.FetchLatest) { ownsTransfer = false }
                 if (result.rejectedByClear) break
                 if (!result.accepted) { actions = listOf(Action.FetchLatest()); continue }
-                if (action is Action.FetchLatest || page.tailBranches.isNotEmpty() || (page.history != null && page.history != entry.tailBranchesHistory)) {
-                    entry.lock.withLock {
-                        if (entry.clearGeneration.get() == stamp.clearGeneration &&
-                            clearBoundaries[entry.key]?.rejectsHistory(page.history) != true
-                        ) {
-                            val changed = entry.tailBranches != page.tailBranches
-                            entry.tailBranches = page.tailBranches
-                            entry.tailBranchesHistory = page.history
-                            if (changed) publish(entry)
-                        }
+                entry.lock.withLock {
+                    if ((action is Action.FetchLatest || page.tailBranches.isNotEmpty() || (page.history != null && page.history != entry.tailBranchesHistory)) &&
+                        applyTailBranchesLocked(entry, page.tailBranches, page.history, stamp.clearGeneration)
+                    ) {
+                        publish(entry)
                     }
                 }
                 // A queued response belongs to the applied callback, including any subsequent transport.
