@@ -6,58 +6,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
-import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AssistantManagement
-import persona.core.contracts.api.AssistantSnapshot
 import persona.core.contracts.api.DirectionClearRequest
 import persona.core.contracts.api.DirectionClearResponse
 import persona.core.contracts.api.DirectionClearResult
-import persona.core.contracts.api.ManagerRoster
-import persona.core.contracts.api.targetSupportsDirectionClear
 import persona.core.hub.HubFailure
-import java.time.OffsetDateTime
 import java.util.UUID
-
-internal data class DirectionClearConfirmation(val turnId: String, val expiresAtMillis: Long, internal val token: String)
-
-internal sealed interface DirectionClearNotice {
-    data object ExpiredLocally : DirectionClearNotice
-    data class Refused(val code: String, val message: String, val activeTurnId: String? = null) : DirectionClearNotice
-    data object CheckAgain : DirectionClearNotice
-    data class Failed(val detail: String?) : DirectionClearNotice
-}
-
-internal data class DirectionClearState(
-    val offered: Boolean = false,
-    val checking: Boolean = false,
-    val working: Boolean = false,
-    val canRetry: Boolean = false,
-    val confirmation: DirectionClearConfirmation? = null,
-    val notice: DirectionClearNotice? = null,
-) {
-    val isBusy: Boolean get() = working
-    val canStart: Boolean get() = offered && !working && confirmation == null
-}
-
-internal fun parseDirectionClearInstantMillis(raw: String): Long? =
-    runCatching { OffsetDateTime.parse(raw.trim()).toInstant().toEpochMilli() }.getOrNull()
-
-/** Whether [active] is an eligible direction leader conversation on a manager advertising `assistant_direction_clear`. */
-internal fun isDirectionClearTarget(
-    demo: Boolean, offline: Boolean, onMain: Boolean, active: SessionKey?, shown: Session?,
-    snapshot: AssistantSnapshot, hubFeatures: Set<String>, managerRoster: ManagerRoster?,
-    defaultManagerId: String, currentManagerId: String, hasManagement: Boolean,
-): Boolean {
-    if (demo || offline || onMain || !hasManagement || active == null || shown == null) return false
-    if (!shown.assistant || shown.archived || shown.deleted || shown.unlisted) return false
-    val background = snapshot.backgroundSupervisor?.takeIf(String::isNotBlank)
-    if (active.sessionId == background || active.sessionId !in snapshot.leaders) return false
-    val owner = shown.manager?.takeIf(String::isNotBlank)
-        ?: snapshot.managerId.takeIf(String::isNotBlank)
-        ?: currentManagerId
-    return targetSupportsDirectionClear(hubFeatures, owner, defaultManagerId, managerRoster)
-}
 
 /**
  * State machine for turn-scoped direction clear (`POST /api/v1/assistant/conversations/{id}/clear`).
@@ -73,25 +28,38 @@ internal class DirectionClearController(
     private val parseInstantMillis: (String) -> Long? = ::parseDirectionClearInstantMillis,
     private val formatError: (Exception) -> String? = { it.message?.takeIf(String::isNotBlank) },
 ) {
+    private data class AttemptKey(val scope: String, val session: SessionKey)
+
     var state by mutableStateOf(DirectionClearState())
         private set
 
     private var scopeKey: String = ""
     private var activeSession: SessionKey? = null
     private var probeGeneration: Long = 0L
-    private val attempts = mutableMapOf<SessionKey, DirectionClearRequest>()
+    private var nextRunId: Long = 0L
+    private val attempts = mutableMapOf<AttemptKey, DirectionClearRequest>()
+    private val inFlight = mutableMapOf<AttemptKey, Long>()
 
-    internal fun retainedAttempt(session: SessionKey): DirectionClearRequest? = attempts[session]
+    internal fun retainedAttempt(session: SessionKey, scope: String = scopeKey): DirectionClearRequest? =
+        attempts[AttemptKey(scope, session)]
+
+    internal fun isCurrent(capturedScope: String, session: SessionKey?): Boolean =
+        scopeKey == capturedScope && activeSession == session
 
     fun bind(newScopeKey: String, newActive: SessionKey?) {
         if (scopeKey != newScopeKey) {
+            val previousScope = scopeKey
+            attempts.keys.removeAll { it.scope == previousScope }
             scopeKey = newScopeKey
             activeSession = newActive
             probeGeneration++
-            attempts.clear()
             state = DirectionClearState()
         } else if (activeSession != newActive) {
-            activeSession?.takeIf { state.confirmation != null }?.let(attempts::remove)
+            val pendingConfirm = state.confirmation
+            val previousSession = activeSession
+            if (pendingConfirm != null && previousSession != null) {
+                removeAttemptIfMatches(AttemptKey(scopeKey, previousSession), pendingConfirm.operationId)
+            }
             activeSession = newActive
             probeGeneration++
             state = DirectionClearState()
@@ -99,13 +67,22 @@ internal class DirectionClearController(
     }
 
     suspend fun probe(session: SessionKey?, api: AssistantManagement?, eligible: Boolean) {
+        probeForScope(scopeKey, session, api, eligible)
+    }
+
+    private suspend fun probeForScope(
+        capturedScope: String,
+        session: SessionKey?,
+        api: AssistantManagement?,
+        eligible: Boolean,
+    ) {
+        if (!isCurrent(capturedScope, session)) return
         val generation = ++probeGeneration
-        val capturedScope = scopeKey
         if (session == null || api == null || !eligible) {
-            if (isCurrent(capturedScope, session)) state = state.copy(offered = false, checking = false)
+            state = state.copy(offered = false, checking = false)
             return
         }
-        if (isCurrent(capturedScope, session)) state = state.copy(checking = true)
+        state = state.copy(checking = true)
         val segments = try {
             api.conversationSwitchState(session)
         } catch (cancelled: CancellationException) {
@@ -114,7 +91,7 @@ internal class DirectionClearController(
             null
         }
         if (generation != probeGeneration || !isCurrent(capturedScope, session)) return
-        state = state.copy(offered = segments?.directionClear == true && segments.epoch > 0L, checking = false)
+        state = state.copy(offered = segments != null && segments.directionClear && segments.epoch > 0L, checking = false)
     }
 
     suspend fun start(
@@ -123,15 +100,16 @@ internal class DirectionClearController(
     ) {
         val capturedScope = scopeKey
         if (!isCurrent(capturedScope, session) || !state.canStart || !eligible) return
+        val attemptKey = AttemptKey(capturedScope, session)
         runAttempt(capturedScope, session, api, eligible, onAccepted, onRefresh) {
-            attempts[session] ?: run {
+            attempts[attemptKey] ?: run {
                 val segments = api.conversationSwitchState(session)
                 if (!isCurrent(capturedScope, session)) return@runAttempt null
                 if (!segments.directionClear || segments.epoch <= 0L) {
                     state = state.copy(offered = false, notice = DirectionClearNotice.Failed(null))
                     return@runAttempt null
                 }
-                DirectionClearRequest(session.machineId, newOperationId(), segments.epoch).also { attempts[session] = it }
+                DirectionClearRequest(session.machineId, newOperationId(), segments.epoch).also { attempts[attemptKey] = it }
             }
         }
     }
@@ -141,7 +119,8 @@ internal class DirectionClearController(
         onAccepted: suspend (DirectionClearResponse) -> Unit, onRefresh: suspend () -> Unit,
     ) {
         val capturedScope = scopeKey
-        val request = attempts[session] ?: return
+        val attemptKey = AttemptKey(capturedScope, session)
+        val request = attempts[attemptKey] ?: return
         if (!isCurrent(capturedScope, session) || !state.canRetry || state.working) return
         runAttempt(capturedScope, session, api, eligible, onAccepted, onRefresh) { request }
     }
@@ -151,17 +130,25 @@ internal class DirectionClearController(
         onAccepted: suspend (DirectionClearResponse) -> Unit, onRefresh: suspend () -> Unit,
     ) {
         val capturedScope = scopeKey
+        val attemptKey = AttemptKey(capturedScope, session)
         if (!isCurrent(capturedScope, session) || state.confirmation != shown || state.working) return
         state = state.copy(confirmation = null, notice = null, canRetry = false)
         if (shown.expiresAtMillis <= nowMillis()) {
-            attempts.remove(session)
+            removeAttemptIfMatches(attemptKey, shown.operationId)
             state = state.copy(notice = DirectionClearNotice.ExpiredLocally)
             onRefresh()
-            probe(session, api, eligible)
+            if (isCurrent(capturedScope, session)) probeForScope(capturedScope, session, api, eligible)
             return
         }
-        val confirmed = attempts[session]?.copy(confirmationToken = shown.token) ?: return
-        attempts[session] = confirmed
+        val retained = attempts[attemptKey]?.takeIf { it.operationId == shown.operationId }
+        if (retained == null) {
+            state = state.copy(canRetry = false, notice = DirectionClearNotice.Failed(null))
+            onRefresh()
+            if (isCurrent(capturedScope, session)) probeForScope(capturedScope, session, api, eligible)
+            return
+        }
+        val confirmed = retained.copy(confirmationToken = shown.token)
+        attempts[attemptKey] = confirmed
         runAttempt(capturedScope, session, api, eligible, onAccepted, onRefresh) { confirmed }
     }
 
@@ -169,13 +156,15 @@ internal class DirectionClearController(
         shown: DirectionClearConfirmation, session: SessionKey, api: AssistantManagement, eligible: Boolean,
         onAccepted: suspend (DirectionClearResponse) -> Unit, onRefresh: suspend () -> Unit,
     ) {
-        if (state.confirmation != shown || shown.expiresAtMillis > nowMillis()) return
+        if (!isCurrent(scopeKey, session) || state.confirmation != shown || shown.expiresAtMillis > nowMillis()) return
         confirm(shown, session, api, eligible, onAccepted, onRefresh)
     }
 
     fun cancelConfirmation(session: SessionKey) {
-        if (state.confirmation == null) return
-        attempts.remove(session)
+        val capturedScope = scopeKey
+        val shown = state.confirmation ?: return
+        if (!isCurrent(capturedScope, session)) return
+        removeAttemptIfMatches(AttemptKey(capturedScope, session), shown.operationId)
         state = state.copy(confirmation = null)
     }
 
@@ -188,39 +177,53 @@ internal class DirectionClearController(
         onAccepted: suspend (DirectionClearResponse) -> Unit, onRefresh: suspend () -> Unit,
         resolveRequest: suspend () -> DirectionClearRequest?,
     ) {
+        val attemptKey = AttemptKey(capturedScope, session)
+        if (attemptKey in inFlight) return
+        val runId = ++nextRunId
+        inFlight[attemptKey] = runId
         state = state.copy(working = true, canRetry = false, notice = null)
+        var activeRequest: DirectionClearRequest? = null
         try {
             val request = resolveRequest() ?: return
-            executePolls(capturedScope, session, api, eligible, request, onAccepted, onRefresh)
+            activeRequest = request
+            executePolls(capturedScope, attemptKey, session, api, eligible, request, onAccepted, onRefresh)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             val status = (error as? HubFailure)?.status
             val terminalClientError = status != null && status in 400..499 && status != 408 && status != 429
-            if (terminalClientError) attempts.remove(session)
+            if (terminalClientError) activeRequest?.let { removeAttemptIfMatches(attemptKey, it.operationId) }
             if (isCurrent(capturedScope, session)) {
+                val retained = activeRequest?.let { req -> attempts[attemptKey]?.takeIf { it.operationId == req.operationId } }
                 state = state.copy(
-                    canRetry = !terminalClientError && attempts[session] != null,
+                    canRetry = !terminalClientError && retained != null,
                     notice = DirectionClearNotice.Failed(formatError(error)),
                 )
             }
         } finally {
+            if (inFlight[attemptKey] == runId) inFlight.remove(attemptKey)
             if (isCurrent(capturedScope, session)) state = state.copy(working = false)
         }
     }
 
     private suspend fun executePolls(
-        capturedScope: String, session: SessionKey, api: AssistantManagement, eligible: Boolean,
+        capturedScope: String, attemptKey: AttemptKey, session: SessionKey, api: AssistantManagement, eligible: Boolean,
         request: DirectionClearRequest, onAccepted: suspend (DirectionClearResponse) -> Unit, onRefresh: suspend () -> Unit,
     ) {
         for (poll in 0 until maxPolls) {
             if (poll > 0) sleepMillis(pollDelayMillis)
             when (val result = api.clearDirection(session, request)) {
                 is DirectionClearResult.Accepted -> {
-                    if (!isValidAccepted(request, result.response)) { markCheckAgain(capturedScope, session); return }
-                    attempts.remove(session)
-                    if (isCurrent(capturedScope, session)) state = state.copy(notice = null, canRetry = false, confirmation = null)
-                    if (scopeKey == capturedScope) { onAccepted(result.response); probe(session, api, eligible) }
+                    if (!isValidDirectionClearAccepted(request, result.response, parseInstantMillis)) {
+                        markCheckAgain(capturedScope, session)
+                        return
+                    }
+                    removeAttemptIfMatches(attemptKey, request.operationId)
+                    if (isCurrent(capturedScope, session)) {
+                        state = state.copy(notice = null, canRetry = false, confirmation = null)
+                        onAccepted(result.response)
+                        if (isCurrent(capturedScope, session)) probeForScope(capturedScope, session, api, eligible)
+                    }
                     return
                 }
                 is DirectionClearResult.Pending -> {
@@ -229,7 +232,7 @@ internal class DirectionClearController(
                     when (resp.phase) {
                         in DirectionClearResponse.IN_PROGRESS_PHASES -> continue
                         DirectionClearResponse.PHASE_REJECTED -> {
-                            attempts.remove(session)
+                            removeAttemptIfMatches(attemptKey, request.operationId)
                             if (isCurrent(capturedScope, session)) {
                                 state = state.copy(canRetry = false, notice = DirectionClearNotice.Failed(resp.message.takeIf(String::isNotBlank)))
                             }
@@ -239,7 +242,7 @@ internal class DirectionClearController(
                     }
                 }
                 is DirectionClearResult.Refused -> {
-                    handleRefusal(capturedScope, session, api, eligible, request, result.response, onRefresh)
+                    handleRefusal(capturedScope, attemptKey, session, api, eligible, request, result.response, onRefresh)
                     return
                 }
             }
@@ -248,20 +251,23 @@ internal class DirectionClearController(
     }
 
     private suspend fun handleRefusal(
-        capturedScope: String, session: SessionKey, api: AssistantManagement, eligible: Boolean,
+        capturedScope: String, attemptKey: AttemptKey, session: SessionKey, api: AssistantManagement, eligible: Boolean,
         request: DirectionClearRequest, resp: DirectionClearResponse, onRefresh: suspend () -> Unit,
     ) {
         val turn = resp.state
         val turnId = turn?.turnId?.takeIf(String::isNotBlank)
         val expiresAtMillis = turn?.expiresAt?.let(parseInstantMillis)
         val token = resp.confirmationToken?.takeIf(String::isNotBlank)
-        if (resp.code == DirectionClearResponse.CODE_CONFIRMATION_REQUIRED && request.confirmationToken == null &&
+        val existingToken = request.confirmationToken
+        if (resp.code == DirectionClearResponse.CODE_CONFIRMATION_REQUIRED && existingToken == null &&
             turnId != null && expiresAtMillis != null && expiresAtMillis > nowMillis() && token != null
         ) {
-            if (isCurrent(capturedScope, session)) state = state.copy(confirmation = DirectionClearConfirmation(turnId, expiresAtMillis, token))
+            if (isCurrent(capturedScope, session) && attempts[attemptKey]?.operationId == request.operationId) {
+                state = state.copy(confirmation = DirectionClearConfirmation(turnId, expiresAtMillis, token, request.operationId))
+            }
             return
         }
-        attempts.remove(session)
+        removeAttemptIfMatches(attemptKey, request.operationId)
         val activeTurnId = turn?.takeIf { it.status == "working" }?.turnId?.takeIf(String::isNotBlank)
         val dropOffer = resp.code == DirectionClearResponse.CODE_INELIGIBLE || resp.code == DirectionClearResponse.CODE_UNSUPPORTED
         if (isCurrent(capturedScope, session)) {
@@ -270,21 +276,20 @@ internal class DirectionClearController(
                 canRetry = false,
                 notice = DirectionClearNotice.Refused(resp.code, resp.message, activeTurnId),
             )
+            if (!dropOffer) {
+                onRefresh()
+                if (isCurrent(capturedScope, session)) probeForScope(capturedScope, session, api, eligible)
+            }
         }
-        if (scopeKey == capturedScope && !dropOffer) { onRefresh(); probe(session, api, eligible) }
+    }
+
+    private fun removeAttemptIfMatches(key: AttemptKey, operationId: String) {
+        if (attempts[key]?.operationId == operationId) attempts.remove(key)
     }
 
     private fun markCheckAgain(capturedScope: String, session: SessionKey) {
         if (isCurrent(capturedScope, session)) state = state.copy(canRetry = true, notice = DirectionClearNotice.CheckAgain)
     }
-
-    private fun isValidAccepted(request: DirectionClearRequest, resp: DirectionClearResponse): Boolean =
-        resp.operationId == request.operationId && resp.phase == DirectionClearResponse.PHASE_ACCEPTED &&
-            resp.epoch > 0L && !resp.history.isNullOrBlank() && resp.clearFloorSeq != null &&
-            resp.clearFloorSeq >= 0 && resp.clearFloorAt?.let(parseInstantMillis) != null
-
-    private fun isCurrent(capturedScope: String, session: SessionKey?): Boolean =
-        scopeKey == capturedScope && activeSession == session
 
     companion object {
         internal const val DefaultMaxPolls = 15

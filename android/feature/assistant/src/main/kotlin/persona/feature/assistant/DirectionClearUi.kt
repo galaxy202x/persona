@@ -84,19 +84,31 @@ internal fun rememberDirectionClearBinding(
     val controller = remember(resources) {
         DirectionClearController(formatError = { error -> operationFeedback(error).text.resolve(resources) })
     }
+    val latestScopeKey by rememberUpdatedState(scopeKey)
     val latestActive by rememberUpdatedState(active)
     val latestApi by rememberUpdatedState(api)
     val latestEligible by rememberUpdatedState(eligible)
-    val latestRefresh by rememberUpdatedState<suspend (SessionKey) -> Unit> { key ->
+    val latestRefresh by rememberUpdatedState<suspend (String, SessionKey) -> Unit> { capturedScope, key ->
+        if (!controller.isCurrent(capturedScope, key)) return@rememberUpdatedState
         assistantAttempt { host?.onRefreshConversation?.invoke(key) }
+        if (!controller.isCurrent(capturedScope, key)) return@rememberUpdatedState
         assistantAttempt { repository.refresh() }
     }
-    val latestAccept by rememberUpdatedState<suspend (SessionKey) -> Unit> { key ->
-        latestRefresh(key)
-        val done = resources.getString(R.string.assistant_direction_clear_done)
-        if (feedback?.notice(done, FeedbackStyle.Success) != true) {
-            toast.show(FeedbackNotice(done, style = FeedbackStyle.Success))
-        }
+    val latestAccept by rememberUpdatedState<suspend (String, SessionKey, DirectionClearResponse) -> Unit> { capturedScope, key, receipt ->
+        applyAcceptedDirectionClear(
+            capturedScope = capturedScope,
+            session = key,
+            receipt = receipt,
+            isCurrent = controller::isCurrent,
+            applyReceipt = { target, accepted -> host?.onApplyDirectionClear?.invoke(target, accepted) },
+            refresh = { scopeId, target -> latestRefresh(scopeId, target) },
+            showSuccess = {
+                val done = resources.getString(R.string.assistant_direction_clear_done)
+                if (feedback?.notice(done, FeedbackStyle.Success) != true) {
+                    toast.show(FeedbackNotice(done, style = FeedbackStyle.Success))
+                }
+            },
+        )
     }
     LaunchedEffect(scopeKey, active) { controller.bind(scopeKey, active) }
     LaunchedEffect(scopeKey, active, api, eligible, hello) {
@@ -104,10 +116,11 @@ internal fun rememberDirectionClearBinding(
         controller.probe(active, api, eligible)
     }
     val pendingConfirm = controller.state.confirmation
-    LaunchedEffect(pendingConfirm, active, api, eligible) {
+    LaunchedEffect(pendingConfirm, scopeKey, active, api, eligible) {
         val shownConfirm = pendingConfirm ?: return@LaunchedEffect
         val key = active ?: return@LaunchedEffect
         val currentApi = api ?: return@LaunchedEffect
+        val capturedScope = scopeKey
         val wait = (shownConfirm.expiresAtMillis - System.currentTimeMillis()).coerceAtLeast(0L)
         if (wait > 0L) delay(wait)
         controller.expireConfirmation(
@@ -115,17 +128,22 @@ internal fun rememberDirectionClearBinding(
             session = key,
             api = currentApi,
             eligible = eligible,
-            onAccepted = { latestAccept(key) },
-            onRefresh = { latestRefresh(key) },
+            onAccepted = { receipt -> latestAccept(capturedScope, key, receipt) },
+            onRefresh = { latestRefresh(capturedScope, key) },
         )
     }
     val startAction = remember(controller, scope) {
         {
+            val capturedScope = latestScopeKey
             val key = latestActive
             val currentApi = latestApi
             if (key != null && currentApi != null) {
                 scope.launch {
-                    controller.start(key, currentApi, latestEligible, { latestAccept(key) }, { latestRefresh(key) })
+                    controller.start(
+                        key, currentApi, latestEligible,
+                        onAccepted = { receipt -> latestAccept(capturedScope, key, receipt) },
+                        onRefresh = { latestRefresh(capturedScope, key) },
+                    )
                 }
             }
             Unit
@@ -133,11 +151,16 @@ internal fun rememberDirectionClearBinding(
     }
     val retryAction = remember(controller, scope) {
         {
+            val capturedScope = latestScopeKey
             val key = latestActive
             val currentApi = latestApi
             if (key != null && currentApi != null) {
                 scope.launch {
-                    controller.retry(key, currentApi, latestEligible, { latestAccept(key) }, { latestRefresh(key) })
+                    controller.retry(
+                        key, currentApi, latestEligible,
+                        onAccepted = { receipt -> latestAccept(capturedScope, key, receipt) },
+                        onRefresh = { latestRefresh(capturedScope, key) },
+                    )
                 }
             }
             Unit
@@ -145,11 +168,16 @@ internal fun rememberDirectionClearBinding(
     }
     val confirmAction = remember(controller, scope) {
         { shownConfirm: DirectionClearConfirmation ->
+            val capturedScope = latestScopeKey
             val key = latestActive
             val currentApi = latestApi
             if (key != null && currentApi != null) {
                 scope.launch {
-                    controller.confirm(shownConfirm, key, currentApi, latestEligible, { latestAccept(key) }, { latestRefresh(key) })
+                    controller.confirm(
+                        shownConfirm, key, currentApi, latestEligible,
+                        onAccepted = { receipt -> latestAccept(capturedScope, key, receipt) },
+                        onRefresh = { latestRefresh(capturedScope, key) },
+                    )
                 }
             }
             Unit
@@ -174,30 +202,6 @@ internal fun rememberDirectionClearBinding(
             onCancelConfirmation = cancelAction,
             onDismissNotice = controller::dismissNotice,
         )
-    }
-}
-
-internal fun directionClearNoticeText(resources: Resources, notice: DirectionClearNotice): String = when (notice) {
-    DirectionClearNotice.ExpiredLocally -> resources.getString(R.string.assistant_direction_clear_expired)
-    DirectionClearNotice.CheckAgain -> resources.getString(R.string.assistant_direction_clear_check)
-    is DirectionClearNotice.Failed -> notice.detail?.takeIf(String::isNotBlank)?.let { detail ->
-        resources.getString(R.string.assistant_clear_context_failed, detail)
-    } ?: resources.getString(R.string.assistant_direction_clear_failed_generic)
-    is DirectionClearNotice.Refused -> {
-        val turnSuffix = notice.activeTurnId?.takeIf(String::isNotBlank)?.let { turn ->
-            " " + resources.getString(R.string.assistant_direction_clear_current_turn, turn)
-        }.orEmpty()
-        when (notice.code) {
-            DirectionClearResponse.CODE_CONFIRMATION_EXPIRED ->
-                resources.getString(R.string.assistant_direction_clear_expired) + turnSuffix
-            DirectionClearResponse.CODE_TURN_CHANGED ->
-                resources.getString(R.string.assistant_direction_clear_turn_changed) + turnSuffix
-            DirectionClearResponse.CODE_INTERACTION_PENDING ->
-                resources.getString(R.string.assistant_direction_clear_pending)
-            else -> notice.message.takeIf(String::isNotBlank)?.let { msg ->
-                resources.getString(R.string.assistant_clear_context_failed, msg)
-            } ?: resources.getString(R.string.assistant_direction_clear_failed_generic)
-        }
     }
 }
 

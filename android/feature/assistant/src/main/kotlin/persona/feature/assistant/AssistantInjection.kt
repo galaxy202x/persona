@@ -47,6 +47,8 @@ data class AssistantHostBindings(
     val knowledge: persona.core.contracts.api.KnowledgeConnection? = null,
     /** Read-only Live Swarm Board API scoped to the selected hub group. */
     val swarmBoard: persona.core.contracts.api.SwarmBoardApi? = null,
+    /** Atomically applies an accepted turn-scoped clear receipt to the local chat store before refresh. */
+    val onApplyDirectionClear: (suspend (SessionKey, persona.core.contracts.api.DirectionClearResponse) -> Unit)? = null,
     /** Reloads the open conversation's transcript and session metadata after an in-place segment clear. */
     val onRefreshConversation: (suspend (SessionKey) -> Unit)? = null,
 )

@@ -60,6 +60,9 @@ data class ChatSnapshot(
     val liveUpdatedAfterPage: Boolean = false,
     /** Source-authoritative timeline metadata returned by negotiated `timeline_meta=1` reads (#37328). */
     val timelineEntries: List<persona.core.contracts.generated.TimelineEntryMeta> = emptyList(),
+    /** Turn-scoped clear boundary (`assistant_direction_clear`) currently applied to [history], if any. */
+    val clearFloorSeq: Int? = null,
+    val clearFloorAt: String? = null,
 )
 
 /**
@@ -80,6 +83,12 @@ interface ChatRepository {
     suspend fun loadOlder(session: SessionKey)
     /** Explicitly retries loading the latest `/items` page (cancelling any pending auto-retry backoff). */
     suspend fun retryLatest(session: SessionKey) = Unit
+    /**
+     * Atomically applies an accepted turn-scoped clear receipt (`assistant_direction_clear`) to the local
+     * transcript store and disk cache ahead of any asynchronous reread, so stale messages cannot remain on
+     * screen if the subsequent refresh fails.
+     */
+    suspend fun applyDirectionClear(session: SessionKey, receipt: DirectionClearResponse) = Unit
     /** Bounded full-page reread to confirm an apparently empty settled turn without flashing retry banners. */
     suspend fun confirmLatest(session: SessionKey) = Unit
     /** One read-only page of an earlier engine's transcript. Null only when the hub explicitly reports it gone. */

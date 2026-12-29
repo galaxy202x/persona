@@ -140,6 +140,20 @@ class MergedChatsBackgroundFoldRoutingTest {
             assertEquals(9, query.throughSeq)
             assertTrue("Background fold page must request fold_work=1, got $query", query.foldWork)
             assertEquals(ItemsResponse().items, response.items)
+
+            // Direction clear receipts also forward to the owning stack with the raw (un-suffixed) session key.
+            val receipt = persona.core.contracts.api.DirectionClearResponse(
+                operationId = "op-route",
+                epoch = 5L,
+                phase = persona.core.contracts.api.DirectionClearResponse.PHASE_ACCEPTED,
+                history = "logical:seg-5",
+                clearFloorSeq = 12,
+                clearFloorAt = "2026-12-29T06:00:00Z",
+            )
+            merged.applyDirectionClear(mergedKey, receipt)
+            val boundaries = fieldValue<ConcurrentHashMap<SessionKey, Any>>(repository, "clearBoundaries")
+            assertTrue("Raw key must receive the clear boundary", boundaries.containsKey(rawKey))
+            assertNull("The merged suffixed key must not be stored downstream", boundaries[mergedKey])
         } finally {
             job.cancel()
             scope.cancel()

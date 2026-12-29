@@ -78,11 +78,13 @@ object ChatWiringModule {
             val host = AssistantHostBindings(active.scope.path, active.assistantManagement, active.drafts,
                 active.coroutineScope, available, machines, conversations, active.mainSender, hello = active.connection.currentHello,
                 connection = active.connection, agentShares = active.agentShares, knowledge = session?.knowledge,
-                swarmBoard = active.swarmBoard, onRefreshConversation = { key ->
-                    val refreshChat = runCatching { session?.chats?.retryLatest(key) }
-                    if (refreshChat.exceptionOrNull() is CancellationException) throw refreshChat.exceptionOrNull()!!
-                    val refreshSessions = runCatching { session?.sessions?.refresh() }
-                    if (refreshSessions.exceptionOrNull() is CancellationException) throw refreshSessions.exceptionOrNull()!!
+                swarmBoard = active.swarmBoard,
+                onApplyDirectionClear = { key, receipt -> session?.chats?.applyDirectionClear(key, receipt) },
+                onRefreshConversation = { key ->
+                    val chatError = runCatching { session?.chats?.retryLatest(key) }.exceptionOrNull()
+                    if (chatError is CancellationException) throw chatError
+                    val sessionsError = runCatching { session?.sessions?.refresh() }.exceptionOrNull()
+                    if (sessionsError is CancellationException) throw sessionsError
                 }, chatContent = { key, options ->
                 ChatDestination(ChatRoute(key.machineId, key.sessionId,
                     kind = if (options.assistant) ConversationKind.Assistant else ConversationKind.Agent), navigator,
