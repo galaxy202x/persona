@@ -30,6 +30,13 @@ export interface DraftTaskHelpers {
   openTask: (id: string) => void;
 }
 
+function draftSourceLabel(sender?: string, chat?: string): string {
+  const from = sender?.trim() ?? "";
+  const room = chat?.trim() ?? "";
+  if (from && room && from !== room) return `${from} · ${room}`;
+  return from || room;
+}
+
 // Loaded only when a draft/history card is opened, not by the collapsed first-screen tray.
 export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: DraftTaskHelpers }) {
   const menu = useMenu();
@@ -153,7 +160,7 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
       <div className="flex flex-col gap-1.5">
         <CardHead
           word={sent ? t("assistant-task-actions.replied_as_you") : dismissed ? t("assistant-task-actions.dismiss_draft") : filed ? t("assistant-task-actions.filed_title") : t("assistant-task-actions.draft_waiting")}
-          name={[field(item, "sender"), field(item, "chat")].filter(Boolean).join(" · ")}
+          name={draftSourceLabel(field(item, "sender"), field(item, "chat"))}
           nameLine
           settled={resolved}
           right={sent ? <When at={sent.at} className="text-ink-3" /> : <Icon name={field(item, "source") === "mail" ? "mail" : "chat"} size={13} className="text-ink-3" />}
