@@ -833,7 +833,7 @@ class HubChatRepository(
         }
         val initialDrain = drainTarget
         if (!submittedEmptyRestore && initialDrain != null) {
-            var targetOp = initialDrain
+            var targetOp: Long = initialDrain
             for (attempt in 0 until 8) {
                 awaitConsumedThrough(entry, targetOp)
                 val restoreState = entry.lock.withLock {
