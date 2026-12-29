@@ -786,15 +786,13 @@ class HubChatRepository(
                 val plan: DirectionClearPlan = entry.lock.withLock<DirectionClearPlan?> {
                     val currentHistory = entry.reducer.history
                     recordSeenHistoryLocked(entry, currentHistory)
+                    val previous = clearBoundaries[session]
                     val next = DirectionClearBoundary.fromReceipt(
                         receipt = receipt,
-                        previous = clearBoundaries[session],
+                        previous = previous,
                         previousHistory = currentHistory,
                         seenHistories = entry.seenHistories,
                     ) ?: return@withLock null
-                    clearBoundaries[session] = next
-                    entry.clearGeneration.incrementAndGet()
-                    recordSeenHistoryLocked(entry, next.history)
                     val cleared = ContinuityAdapter.State(
                         items = emptyList(),
                         history = next.history,
@@ -802,6 +800,15 @@ class HubChatRepository(
                         hasMore = false,
                         loadedOnce = true,
                     )
+                    val alreadyOnTarget = currentHistory == next.history &&
+                        (!entry.continuity.asynchronous || entry.appliedContinuity.history == next.history)
+                    if (previous != null && previous.isSameAcceptedBoundary(next) && alreadyOnTarget) {
+                        if (next != previous) clearBoundaries[session] = next
+                        return@withLock DirectionClearPlan(next, startedOnTarget = true, clearedState = cleared, replayOnly = true)
+                    }
+                    clearBoundaries[session] = next
+                    entry.clearGeneration.incrementAndGet()
+                    recordSeenHistoryLocked(entry, next.history)
                     val onTarget = currentHistory == next.history
                     resetRealtimeForDirectionClearLocked(entry)
                     if (!entry.continuity.asynchronous) {
@@ -821,7 +828,7 @@ class HubChatRepository(
                     }
                     DirectionClearPlan(next, onTarget, cleared)
                 } ?: return@withContext
-                if (entry.continuity.asynchronous) {
+                if (!plan.replayOnly && entry.continuity.asynchronous) {
                     applyDirectionClearAsyncBarrier(entry, session, plan.boundary, plan.startedOnTarget, plan.clearedState)
                 }
                 persistDirectionClear(entry, plan.boundary)
@@ -1071,13 +1078,16 @@ class HubChatRepository(
                 val page = transport.items(session, listQuery(session, fetch.beforeSeq))
                 var applied = false
                 entry.lock.withLock {
+                    val boundary = clearBoundaries[entry.key]
                     if (entry.clearGeneration.get() != clearGen ||
-                        clearBoundaries[entry.key]?.rejectsHistory(page.history) == true ||
+                        boundary?.rejectsHistory(page.history) == true ||
                         history != entry.reducer.history || page.history != null && history != null && page.history != history) {
                         entry.continuity.accept(Input.OlderFailed)
                     } else {
                         page.timelineEntries.forEach { entry.timelineEntries[it.id.raw] = it }
-                        val result = acceptSyncLocked(entry, Input.Older(page.items, page.hasMore))
+                        val older = boundary?.sanitizeOlder(page.history ?: history, page.items, page.hasMore)
+                            ?: Input.Older(page.items, page.hasMore)
+                        val result = acceptSyncLocked(entry, older)
                         applied = !result.rejected
                     }
                     publish(entry)
@@ -1122,12 +1132,15 @@ class HubChatRepository(
                 entry.lock.withLock { entry.state.update { it.copy(loadingOlder = true, error = null) } }
                 val page = transport.items(entry.key, listQuery(entry.key, action.beforeSeq))
                 currentCoroutineContext().ensureActive()
-                val stale = clearBoundaries[entry.key]?.rejectsHistory(page.history) == true ||
+                val boundary = clearBoundaries[entry.key]
+                val stale = boundary?.rejectsHistory(page.history) == true ||
                     (page.history != null && history != null && page.history != history)
                 if (!stale) {
+                    val older = boundary?.sanitizeOlder(page.history ?: history, page.items, page.hasMore)
+                        ?: Input.Older(page.items, page.hasMore)
                     awaitActionsAsync(
                         entry,
-                        Input.Older(page.items, page.hasMore),
+                        older,
                         generation,
                         pageMeta = PendingPageMeta(timelineEntries = page.timelineEntries),
                         expectedClearGeneration = clearGen,
@@ -1542,7 +1555,13 @@ class HubChatRepository(
         entry: Entry,
         input: Input.Push,
         fallback: Boolean = false,
-        expectedClearGeneration: Long? = null,
+    ): List<Action> = pushSynchronous(entry, input, fallback, expectedClearGeneration = null)
+
+    private suspend fun pushSynchronous(
+        entry: Entry,
+        input: Input.Push,
+        fallback: Boolean,
+        expectedClearGeneration: Long?,
     ): List<Action> = entry.lock.withLock {
         if (isStaleForClearBoundary(entry, input, expectedClearGeneration)) return@withLock emptyList()
         val previousHistory = entry.reducer.history
@@ -2688,6 +2707,7 @@ class HubChatRepository(
         val boundary: DirectionClearBoundary,
         val startedOnTarget: Boolean,
         val clearedState: ContinuityAdapter.State,
+        val replayOnly: Boolean = false,
     )
 
     private sealed interface PushPlan {

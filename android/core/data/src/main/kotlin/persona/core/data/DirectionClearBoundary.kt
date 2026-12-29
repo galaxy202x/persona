@@ -43,6 +43,9 @@ internal data class DirectionClearBoundary(
         return highSeq <= clearFloorSeq
     }
 
+    fun isSameAcceptedBoundary(other: DirectionClearBoundary): Boolean =
+        epoch == other.epoch && history == other.history && clearFloorSeq == other.clearFloorSeq
+
     /**
      * Enforces the same-history clear-floor invariant: once [history] is bounded by [clearFloorSeq] > 0,
      * no item with `seq <= clearFloorSeq` may survive in memory or disk snapshots, `covered` cannot lag
@@ -53,7 +56,7 @@ internal data class DirectionClearBoundary(
         val hadPreClearItems = state.items.any { it.seq <= clearFloorSeq }
         val filtered = if (hadPreClearItems) state.items.filter { it.seq > clearFloorSeq } else state.items
         val covered = maxOf(state.covered, clearFloorSeq)
-        val cannotHaveMore = hadPreClearItems || filtered.isEmpty() || filtered.minOf { it.seq } <= clearFloorSeq + 1
+        val cannotHaveMore = filtered.isEmpty() || filtered.minOf { it.seq } <= clearFloorSeq + 1
         val hasMore = if (cannotHaveMore) false else state.hasMore
         val committedToSeq = state.committedToSeq?.let { maxOf(it, clearFloorSeq).takeIf { c -> c < covered } }
         if (!hadPreClearItems && covered == state.covered && hasMore == state.hasMore && committedToSeq == state.committedToSeq) {
@@ -67,10 +70,22 @@ internal data class DirectionClearBoundary(
         val hadPreClearItems = cached.items.any { it.seq <= clearFloorSeq }
         val filtered = if (hadPreClearItems) cached.items.filter { it.seq > clearFloorSeq } else cached.items
         val covered = maxOf(cached.covered, clearFloorSeq)
-        val cannotHaveMore = hadPreClearItems || filtered.isEmpty() || filtered.minOf { it.seq } <= clearFloorSeq + 1
+        val cannotHaveMore = filtered.isEmpty() || filtered.minOf { it.seq } <= clearFloorSeq + 1
         val hasMore = if (cannotHaveMore) false else cached.hasMore
         if (!hadPreClearItems && covered == cached.covered && hasMore == cached.hasMore) return cached
         return cached.copy(items = filtered, covered = covered, hasMore = hasMore)
+    }
+
+    fun sanitizeOlder(
+        incomingHistory: String?,
+        items: List<Item>,
+        hasMore: Boolean,
+    ): ContinuityAdapter.Input.Older {
+        if (incomingHistory != history || clearFloorSeq <= 0) return ContinuityAdapter.Input.Older(items, hasMore)
+        val hitFloor = items.any { it.seq <= clearFloorSeq }
+        val filtered = if (hitFloor) items.filter { it.seq > clearFloorSeq } else items
+        val reachedFloor = hitFloor || (filtered.isNotEmpty() && filtered.minOf { it.seq } <= clearFloorSeq + 1)
+        return ContinuityAdapter.Input.Older(filtered, if (reachedFloor) false else hasMore)
     }
 
     /**
@@ -122,9 +137,10 @@ internal data class DirectionClearBoundary(
             if (epoch <= 0L) return null
             if (previous != null) {
                 if (epoch < previous.epoch) return null
-                if (epoch == previous.epoch && history == previous.history && floorSeq < previous.clearFloorSeq) {
+                if (epoch == previous.epoch && (history != previous.history || floorSeq < previous.clearFloorSeq)) {
                     return null
                 }
+                if (previous.rejectsHistory(history)) return null
             }
             val retired = buildSet {
                 previous?.let { prev ->
