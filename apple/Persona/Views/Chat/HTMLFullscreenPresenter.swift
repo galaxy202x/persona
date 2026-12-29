@@ -103,7 +103,7 @@ nonisolated struct HTMLFullscreenSessionState: Equatable, Sendable {
     var shown: HTMLFullscreenItem? {
         didSet {
             let nextID = shown?.id
-            if oldValue?.id != nextID { session = HTMLFullscreenSessionState() }
+            if oldValue?.id != nextID { session = HTMLFullscreenSessionState(); sessionGeneration &+= 1 }
             if activeID != nextID { activeID = nextID }
         }
     }
@@ -115,6 +115,9 @@ nonisolated struct HTMLFullscreenSessionState: Equatable, Sendable {
     private(set) var session = HTMLFullscreenSessionState()
     /// Card IDs whose `.reply` already succeeded, preserved across close/reopen and row rebuilds.
     private(set) var consumedIDs: Set<String> = []
+    /// Monotonic counter bumped on `reset()` to fence in-flight replies across conversation switches.
+    private(set) var resetGeneration: UInt64 = 0
+    private var sessionGeneration: UInt64 = 0
 
     func open(_ item: HTMLFullscreenItem) {
         var resolved = item
@@ -151,10 +154,13 @@ nonisolated struct HTMLFullscreenSessionState: Equatable, Sendable {
     func close() { shown = nil }
     func close(id: String) { if shown?.id == id { shown = nil } }
     /// Clears both the active cover and consumed-reply tracking when switching to another conversation in place.
-    func reset() { shown = nil; consumedIDs.removeAll() }
+    func reset() { resetGeneration &+= 1; shown = nil; consumedIDs.removeAll() }
     func isShowing(_ id: String) -> Bool { activeID == id }
     func hasConsumedReply(_ id: String) -> Bool { consumedIDs.contains(id) }
-    func markReplyConsumed(_ id: String) { consumedIDs.insert(id) }
+    func markReplyConsumed(_ id: String, generation: UInt64? = nil) {
+        guard generation == nil || generation == resetGeneration else { return }
+        consumedIDs.insert(id)
+    }
     func handleUnavailable() { if shown != nil { session.markUnavailable() } }
     func retryUnavailable() { if shown != nil { session.retry() } }
     func declinePendingRequest() { session.decline() }
@@ -175,10 +181,13 @@ nonisolated struct HTMLFullscreenSessionState: Equatable, Sendable {
         guard let expectedVersion = session.claimApproval(for: request, currentVersion: card.version, answered: alreadyAnswered) else {
             return false
         }
+        let generation = resetGeneration
+        let startedSession = sessionGeneration
         let ok = await card.perform(request, version: expectedVersion)
+        guard resetGeneration == generation else { return ok }
         if case .reply = request, ok { consumedIDs.insert(current.id) }
         if case .assistantCard(let latest)? = shown?.kind, shown?.id == current.id {
-            session.complete(request, success: ok)
+            if sessionGeneration == startedSession { session.complete(request, success: ok) }
             latest.onCompleted?(request, ok)
         } else {
             card.onCompleted?(request, ok)

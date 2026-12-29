@@ -957,6 +957,102 @@ import PersonaWire
         #expect(model.record != nil && streamPresenter.hasConsumedReply(streamCardID))
     }
 
+    @Test func resetFencesInFlightFullscreenAndInlineRepliesAcrossSessionSwitch() async {
+        let presenter = HTMLFullscreenPresenter()
+        let sharedCardID = "html-card:msg-1/0:decision"
+        let oldGeneration = presenter.resetGeneration
+
+        var oldSendEntered = false
+        var waitForOldSendStart: CheckedContinuation<Void, Never>?
+        var releaseOldSend: CheckedContinuation<Void, Never>?
+        var oldCompletedCount = 0
+        var newCompleted: [(HTMLCardRequest, Bool)] = []
+        var newReplies: [String] = []
+
+        // Session A opens fullscreen and confirms a reply that stays suspended in flight.
+        presenter.open(.assistantCard(
+            id: sharedCardID,
+            payload: .init(
+                title: "Session A", html: "<p>session-a</p>", version: 1, answered: false,
+                bridgeEnabled: true, isStreaming: false,
+                onReply: { _ in
+                    oldSendEntered = true
+                    waitForOldSendStart?.resume()
+                    waitForOldSendStart = nil
+                    await withCheckedContinuation { releaseOldSend = $0 }
+                    return true
+                },
+                onOpen: { _ in },
+                onConfirmedRequest: nil,
+                onCompleted: { _, _ in oldCompletedCount += 1 }
+            )
+        ))
+        let oldReply = HTMLCardRequest.reply("Reply from Session A")
+        presenter.receiveRequest(oldReply)
+        #expect(presenter.session.actions.pending == oldReply)
+
+        let oldConfirmTask = Task { await presenter.confirmPendingRequest(oldReply) }
+        if !oldSendEntered {
+            await withCheckedContinuation { waitForOldSendStart = $0 }
+        }
+
+        // Switch to Session B: `reset()` bumps generation and clears active state.
+        presenter.reset()
+        #expect(presenter.resetGeneration == oldGeneration &+ 1)
+        #expect(presenter.shown == nil && !presenter.hasConsumedReply(sharedCardID))
+
+        // Session B opens a card reusing the same stable block ID and stages its own pending reply.
+        presenter.open(.assistantCard(
+            id: sharedCardID,
+            payload: .init(
+                title: "Session B", html: "<p>session-b</p>", version: 1, answered: false,
+                bridgeEnabled: true, isStreaming: false,
+                onReply: { text in newReplies.append(text); return true },
+                onOpen: { _ in },
+                onConfirmedRequest: nil,
+                onCompleted: { req, ok in newCompleted.append((req, ok)) }
+            )
+        ))
+        let newReply = HTMLCardRequest.reply("Reply from Session B")
+        presenter.receiveRequest(newReply)
+        #expect(presenter.isShowing(sharedCardID) && presenter.session.actions.pending == newReply)
+
+        // Release Session A's in-flight reply as succeeded: must not poison or disturb Session B.
+        releaseOldSend?.resume()
+        releaseOldSend = nil
+        let oldOK = await oldConfirmTask.value
+        #expect(oldOK)
+        #expect(!presenter.hasConsumedReply(sharedCardID))
+        #expect(presenter.isShowing(sharedCardID))
+        if case .assistantCard(let activeCard)? = presenter.shown?.kind {
+            #expect(activeCard.title == "Session B")
+        } else {
+            Issue.record("expected Session B fullscreen card to remain shown")
+        }
+        #expect(presenter.session.actions.pending == newReply && !presenter.session.actions.consumed)
+        #expect(oldCompletedCount == 0 && newCompleted.isEmpty)
+
+        // Stale-generation inline `markReplyConsumed` is rejected; current generation and default signature still apply.
+        let inlineID = "html-card:msg-2/0:decision"
+        presenter.markReplyConsumed(sharedCardID, generation: oldGeneration)
+        presenter.markReplyConsumed(inlineID, generation: oldGeneration)
+        #expect(!presenter.hasConsumedReply(sharedCardID) && !presenter.hasConsumedReply(inlineID))
+
+        presenter.markReplyConsumed(inlineID, generation: presenter.resetGeneration)
+        #expect(presenter.hasConsumedReply(inlineID))
+
+        let legacyID = "html-card:msg-3/0:decision"
+        presenter.markReplyConsumed(legacyID)
+        #expect(presenter.hasConsumedReply(legacyID))
+
+        // Session B can still submit its own reply normally.
+        let newOK = await presenter.confirmPendingRequest(newReply)
+        #expect(newOK && newReplies == ["Reply from Session B"])
+        #expect(presenter.hasConsumedReply(sharedCardID))
+        #expect(newCompleted.count == 1 && newCompleted[0].0 == newReply && newCompleted[0].1)
+        #expect(presenter.session.actions.consumed && presenter.session.actions.pending == nil)
+    }
+
     @Test func fullscreenHostAndAlertBindingContractsStayIntact() throws {
         let apple = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let chat = try String(contentsOf: apple.appending(path: "Persona/Views/Chat/ChatView.swift"), encoding: .utf8)

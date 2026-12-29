@@ -348,7 +348,8 @@ struct AssistantHTMLCard: View {
                 guard let expectedVersion = pendingVersion, expectedVersion == version,
                       actions.approve(request, answered: effectiveAnswered) else { return }
                 pendingVersion = nil
-                Task { await accept(request, version: expectedVersion) }
+                let generation = activePresenter.resetGeneration
+                Task { await accept(request, version: expectedVersion, generation: generation) }
             }
             Button("Cancel", role: .cancel) { actions.decline() }
         } message: { request in
@@ -644,11 +645,14 @@ struct AssistantHTMLCard: View {
         actions.dismiss()
     }
 
-    private func accept(_ r: HTMLCardRequest, version: Int64) async {
+    private func accept(_ r: HTMLCardRequest, version: Int64, generation: UInt64) async {
+        let presenter = activePresenter
+        guard presenter.resetGeneration == generation else { return }
         if let onConfirmedRequest {
             let ok = await onConfirmedRequest(r, version)
+            guard presenter.resetGeneration == generation else { return }
             actions.complete(r, success: ok)
-            if case .reply = r, ok { activePresenter.markReplyConsumed(fullscreenID) }
+            if case .reply = r, ok { presenter.markReplyConsumed(fullscreenID, generation: generation) }
             return
         }
         switch r {
@@ -657,8 +661,9 @@ struct AssistantHTMLCard: View {
             actions.complete(r, success: true)
         case .reply(let text):
             let ok = await onReply(text)
+            guard presenter.resetGeneration == generation else { return }
             actions.complete(r, success: ok)
-            if ok { activePresenter.markReplyConsumed(fullscreenID) }
+            if ok { presenter.markReplyConsumed(fullscreenID, generation: generation) }
         }
     }
 }
