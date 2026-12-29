@@ -18,6 +18,36 @@ internal data class DirectionClearBoundary(
         incomingHistory != null && incomingHistory != history && incomingHistory in retiredHistories
 
     /**
+     * Enforces the same-history clear-floor invariant: once [history] is bounded by [clearFloorSeq] > 0,
+     * no item with `seq <= clearFloorSeq` may survive in memory or disk snapshots, `covered` cannot lag
+     * behind `clearFloorSeq`, and `hasMore` cannot claim older items across the clear floor.
+     */
+    fun sanitize(state: ContinuityAdapter.State): ContinuityAdapter.State {
+        if (state.history != history || clearFloorSeq <= 0) return state
+        val hadPreClearItems = state.items.any { it.seq <= clearFloorSeq }
+        val filtered = if (hadPreClearItems) state.items.filter { it.seq > clearFloorSeq } else state.items
+        val covered = maxOf(state.covered, clearFloorSeq)
+        val cannotHaveMore = hadPreClearItems || filtered.isEmpty() || filtered.minOf { it.seq } <= clearFloorSeq + 1
+        val hasMore = if (cannotHaveMore) false else state.hasMore
+        val committedToSeq = state.committedToSeq?.let { maxOf(it, clearFloorSeq).takeIf { c -> c < covered } }
+        if (!hadPreClearItems && covered == state.covered && hasMore == state.hasMore && committedToSeq == state.committedToSeq) {
+            return state
+        }
+        return state.copy(items = filtered, covered = covered, hasMore = hasMore, committedToSeq = committedToSeq)
+    }
+
+    fun sanitize(cached: CachedChat): CachedChat {
+        if (cached.history != history || clearFloorSeq <= 0) return cached
+        val hadPreClearItems = cached.items.any { it.seq <= clearFloorSeq }
+        val filtered = if (hadPreClearItems) cached.items.filter { it.seq > clearFloorSeq } else cached.items
+        val covered = maxOf(cached.covered, clearFloorSeq)
+        val cannotHaveMore = hadPreClearItems || filtered.isEmpty() || filtered.minOf { it.seq } <= clearFloorSeq + 1
+        val hasMore = if (cannotHaveMore) false else cached.hasMore
+        if (!hadPreClearItems && covered == cached.covered && hasMore == cached.hasMore) return cached
+        return cached.copy(items = filtered, covered = covered, hasMore = hasMore)
+    }
+
+    /**
      * Advances the active boundary segment when the session moves to a non-retired successor history
      * (such as a normal model/runtime switch after clear), retiring the previous active history
      * while preserving all previously retired histories.

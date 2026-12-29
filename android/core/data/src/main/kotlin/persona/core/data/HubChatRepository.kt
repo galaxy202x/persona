@@ -57,6 +57,9 @@ class HubChatRepository(
         val realtime = ChatRealtimeState(key)
         val operations = mutableMapOf<Long, CompletableDeferred<List<Action>>>()
         var nextOperation = 0L
+        var lastSubmittedOperation = 0L
+        var lastConsumedOperation = 0L
+        val operationDrainWaiters = mutableListOf<Pair<Long, CompletableDeferred<Unit>>>()
         val activeFolds = mutableSetOf<String>()
         val inputs = Mutex()
         /** Transport epoch follows submitted history, not the possibly older applied frame. Guarded by [inputs]. */
@@ -758,7 +761,7 @@ class HubChatRepository(
         val entry = synchronized(entries) { entry(session).also { it.clearPinCount++ } }
         try {
             entry.ready.await()
-            val (boundary, asyncClearedState) = entry.lock.withLock<Pair<DirectionClearBoundary, ContinuityAdapter.State?>?> {
+            val (boundary, startedOnTarget, clearedState) = entry.lock.withLock<Triple<DirectionClearBoundary, Boolean, ContinuityAdapter.State>?> {
                 val currentHistory = entry.reducer.history
                 recordSeenHistoryLocked(entry, currentHistory)
                 val next = DirectionClearBoundary.fromReceipt(
@@ -770,64 +773,35 @@ class HubChatRepository(
                 clearBoundaries[session] = next
                 entry.clearGeneration.incrementAndGet()
                 recordSeenHistoryLocked(entry, next.history)
-                if (currentHistory == next.history) {
-                    // New segment arrived via WS/page before the HTTP receipt: keep its items and live state.
-                    entry.replacing = null
-                    publish(entry, verified = entry.state.value.verified)
-                    next to null
-                } else {
-                    val clearedState = ContinuityAdapter.State(
-                        items = emptyList(),
-                        history = next.history,
-                        covered = next.clearFloorSeq,
-                        hasMore = false,
-                        loadedOnce = true,
-                    )
-                    if (!entry.continuity.asynchronous) {
-                        entry.continuity.accept(Input.Restore(clearedState))
-                        resetEntryForDirectionClearLocked(entry, next.history)
-                        publish(entry, verified = true)
-                        next to null
-                    } else {
-                        next to clearedState
-                    }
-                }
-            } ?: return
-            if (asyncClearedState != null) {
-                val ready = CompletableDeferred<List<Action>>()
-                val id = synchronized(entry.operations) { (++entry.nextOperation).also { entry.operations[it] = ready } }
-                var targetAlreadySubmitted = false
-                try {
-                    val immediate = entry.inputs.withLock {
-                        if (entry.submittedHistory == boundary.history) {
-                            targetAlreadySubmitted = true
-                            null
-                        } else {
-                            acceptAsyncLocked(entry, Input.Restore(asyncClearedState), id)
-                        }
-                    }
-                    if (!targetAlreadySubmitted && immediate == null) {
-                        withTimeoutOrNull(3_000) { ready.await() }
-                    }
-                } finally {
-                    synchronized(entry.operations) { entry.operations.remove(id) }
-                }
-                entry.lock.withLock {
-                    if (clearBoundaries[session] != boundary) return@withLock
-                    val alreadyOnTarget = entry.appliedContinuity.history == boundary.history &&
-                        (targetAlreadySubmitted || entry.appliedContinuity.items.isNotEmpty())
-                    if (alreadyOnTarget) {
+                val cleared = ContinuityAdapter.State(
+                    items = emptyList(),
+                    history = next.history,
+                    covered = next.clearFloorSeq,
+                    hasMore = false,
+                    loadedOnce = true,
+                )
+                val onTarget = currentHistory == next.history
+                if (!entry.continuity.asynchronous) {
+                    if (onTarget) {
+                        val sanitized = next.sanitize(entry.reducer)
+                        if (sanitized != entry.reducer) entry.continuity.accept(Input.Restore(sanitized))
                         entry.replacing = null
                         publish(entry, verified = entry.state.value.verified)
                     } else {
-                        entry.appliedContinuity = asyncClearedState
-                        resetEntryForDirectionClearLocked(entry, boundary.history)
+                        entry.continuity.accept(Input.Restore(cleared))
+                        resetEntryForDirectionClearLocked(entry, next.history)
                         publish(entry, verified = true)
                     }
+                } else if (onTarget) {
+                    val sanitized = next.sanitize(entry.appliedContinuity)
+                    if (sanitized != entry.appliedContinuity) entry.appliedContinuity = sanitized
+                    entry.replacing = null
+                    publish(entry, verified = entry.state.value.verified)
                 }
-            } else if (entry.continuity.asynchronous) {
-                // Serialize with any in-flight inputs lock holder so subsequent inputs observe the updated boundary/generation.
-                entry.inputs.withLock { }
+                Triple(next, onTarget, cleared)
+            } ?: return
+            if (entry.continuity.asynchronous) {
+                applyDirectionClearAsyncBarrier(entry, session, boundary, startedOnTarget, clearedState)
             }
             persistDirectionClear(entry, boundary)
         } finally {
@@ -841,16 +815,123 @@ class HubChatRepository(
         }
     }
 
+    private suspend fun applyDirectionClearAsyncBarrier(
+        entry: Entry,
+        session: SessionKey,
+        boundary: DirectionClearBoundary,
+        startedOnTarget: Boolean,
+        clearedState: ContinuityAdapter.State,
+    ) {
+        var drainTarget: Long? = null
+        val submittedEmptyRestore = submitRestoreBarrierAsync(entry, session, boundary) {
+            if (startedOnTarget || entry.submittedHistory == boundary.history) {
+                drainTarget = synchronized(entry.operations) { entry.lastSubmittedOperation }
+                null
+            } else {
+                clearedState
+            }
+        }
+        val initialDrain = drainTarget
+        if (!submittedEmptyRestore && initialDrain != null) {
+            var targetOp = initialDrain
+            for (attempt in 0 until 8) {
+                awaitConsumedThrough(entry, targetOp)
+                val restoreState = entry.lock.withLock {
+                    if (clearBoundaries[session] != boundary) return@withLock null
+                    val current = entry.appliedContinuity
+                    if (current.history == boundary.history) boundary.sanitize(current).copy(loadedOnce = true)
+                    else clearedState
+                } ?: return
+                var advancedOp: Long? = null
+                val submitted = submitRestoreBarrierAsync(entry, session, boundary) {
+                    val latestOp = synchronized(entry.operations) { entry.lastSubmittedOperation }
+                    if (latestOp != targetOp) {
+                        advancedOp = latestOp
+                        null
+                    } else {
+                        restoreState
+                    }
+                }
+                if (submitted) break
+                targetOp = advancedOp ?: return
+            }
+        }
+        entry.lock.withLock {
+            if (clearBoundaries[session] != boundary) return@withLock
+            if (entry.appliedContinuity.history == boundary.history) {
+                val sanitized = boundary.sanitize(entry.appliedContinuity)
+                if (sanitized != entry.appliedContinuity) entry.appliedContinuity = sanitized
+                if (sanitized.items.isNotEmpty()) {
+                    entry.replacing = null
+                    publish(entry, verified = entry.state.value.verified)
+                } else {
+                    resetEntryForDirectionClearLocked(entry, boundary.history)
+                    publish(entry, verified = true)
+                }
+            } else {
+                entry.appliedContinuity = clearedState
+                resetEntryForDirectionClearLocked(entry, boundary.history)
+                publish(entry, verified = true)
+            }
+        }
+    }
+
+    private suspend fun submitRestoreBarrierAsync(
+        entry: Entry,
+        session: SessionKey,
+        boundary: DirectionClearBoundary,
+        stateToRestore: () -> ContinuityAdapter.State?,
+    ): Boolean {
+        val ready = CompletableDeferred<List<Action>>()
+        val id = synchronized(entry.operations) { (++entry.nextOperation).also { entry.operations[it] = ready } }
+        var submitted = false
+        try {
+            val immediate = entry.inputs.withLock {
+                if (clearBoundaries[session] != boundary) return@withLock null
+                val state = stateToRestore() ?: return@withLock null
+                submitted = true
+                acceptAsyncLocked(entry, Input.Restore(state), id)
+            }
+            if (submitted && immediate == null) {
+                withTimeoutOrNull(3_000) { ready.await() }
+            }
+        } finally {
+            synchronized(entry.operations) { entry.operations.remove(id) }
+        }
+        return submitted
+    }
+
+    private suspend fun awaitConsumedThrough(entry: Entry, targetOp: Long) {
+        if (targetOp <= 0L) return
+        val waiter = synchronized(entry.operations) {
+            if (entry.lastConsumedOperation >= targetOp) null
+            else CompletableDeferred<Unit>().also { entry.operationDrainWaiters += targetOp to it }
+        } ?: return
+        try {
+            withTimeoutOrNull(3_000) { waiter.await() }
+        } finally {
+            synchronized(entry.operations) { entry.operationDrainWaiters.removeAll { it.second === waiter } }
+        }
+    }
+
+    private fun markOperationsConsumed(entry: Entry, operations: List<ContinuityAdapter.Operation>) {
+        val maxOp = operations.maxOfOrNull { it.id } ?: return
+        val ready = synchronized(entry.operations) {
+            if (maxOp > entry.lastConsumedOperation) entry.lastConsumedOperation = maxOp
+            if (entry.operationDrainWaiters.isEmpty()) return
+            val reached = entry.operationDrainWaiters.filter { it.first <= entry.lastConsumedOperation }
+            if (reached.isEmpty()) return
+            entry.operationDrainWaiters.removeAll { it.first <= entry.lastConsumedOperation }
+            reached
+        }
+        ready.forEach { it.second.complete(Unit) }
+    }
+
     private suspend fun persistDirectionClear(entry: Entry, boundary: DirectionClearBoundary) = entry.saving.withLock {
         entry.persistPending.set(false)
         val snapshot = entry.lock.withLock {
             if (trimUnobserved(entry)) publish(entry)
-            val current = entry.reducer.cacheSnapshot()
-            if (current.history == boundary.history) {
-                current.copy(covered = maxOf(current.covered, boundary.clearFloorSeq))
-            } else {
-                current
-            }
+            (clearBoundaries[entry.key] ?: boundary).sanitize(entry.reducer.cacheSnapshot())
         }
         cache.save(entry.key, snapshot)
     }
@@ -1198,9 +1279,7 @@ class HubChatRepository(
             advanceClearBoundary(key, loadedHistory)
             return loaded
         }
-        return if (loaded.covered < boundary.clearFloorSeq) {
-            loaded.copy(covered = boundary.clearFloorSeq, hasMore = if (loaded.items.isEmpty()) false else loaded.hasMore)
-        } else loaded
+        return boundary.sanitize(loaded)
     }
 
     private fun entry(key: SessionKey): Entry = synchronized(entries) {
@@ -1416,7 +1495,8 @@ class HubChatRepository(
             var persistable = true
             var rejectedByClear = false
             val continueFill = entry.lock.withLock {
-                if (clearBoundaries[entry.key]?.rejectsHistory(result.state.history) == true) {
+                val boundary = clearBoundaries[entry.key]
+                if (boundary?.rejectsHistory(result.state.history) == true) {
                     rejectedByClear = true
                     synchronized(entry.operations) {
                         result.operations.forEach { op ->
@@ -1429,11 +1509,12 @@ class HubChatRepository(
                     persistable = false
                     return@withLock false
                 }
+                val sanitizedState = boundary?.sanitize(result.state) ?: result.state
                 val previousHistory = entry.appliedContinuity.history
                 recordSeenHistoryLocked(entry, previousHistory)
-                entry.appliedContinuity = result.state
-                recordSeenHistoryLocked(entry, result.state.history)
-                advanceClearBoundary(entry.key, result.state.history)
+                entry.appliedContinuity = sanitizedState
+                recordSeenHistoryLocked(entry, sanitizedState.history)
+                advanceClearBoundary(entry.key, sanitizedState.history)
                 var hasAuthoritativeBacklog = false
                 var hasAuthoritativeReload = false
                 var hasNonFallbackAfter = false
@@ -1485,7 +1566,7 @@ class HubChatRepository(
                     }
                 }
                 // Lazy: an ordinary Ack settles nothing and must not walk the whole transcript (ContinuityWorkBudgetTest).
-                val overtaken by lazy(LazyThreadSafetyMode.NONE) { result.state.items.any { it.seq > result.state.covered } }
+                val overtaken by lazy(LazyThreadSafetyMode.NONE) { sanitizedState.items.any { it.seq > sanitizedState.covered } }
                 val hasFill = result.requests.any { it is Action.FetchAfter || it is Action.FetchLatest }
                 val authoritativeAfter = (result.afterApplied || hasNonFallbackAfter) &&
                     !hasFallbackPage && !hasMoreAfterPage && !hasFill && !overtaken &&
@@ -1515,16 +1596,16 @@ class HubChatRepository(
                 if (hasAuthoritativePage || hasFallbackPage || hasNonUnanchoredContent) firstPageIn(entry)
                 val settled = result.afterApplied || result.reloadApplied
                 val follow = settled && !hasFill && (overtaken || entry.continuity.behind) &&
-                    entry.followupPages < 8 && (entry.followupCoverage == null || result.state.covered > entry.followupCoverage!!)
-                updateReplacing(entry, previousHistory, result.state, result.requests,
-                    released = result.reloadApplied || (hasFallbackPage && result.contentApplied && result.state.items.isNotEmpty()),
+                    entry.followupPages < 8 && (entry.followupCoverage == null || sanitizedState.covered > entry.followupCoverage!!)
+                updateReplacing(entry, previousHistory, sanitizedState, result.requests,
+                    released = result.reloadApplied || (hasFallbackPage && result.contentApplied && sanitizedState.items.isNotEmpty()),
                     contentApplied = result.contentApplied && !hasFallbackPage,
                     gap = result.gap, follow = follow,
                     zeroOriginComplete = result.afterApplied && result.verified)
                 if (result.stateChanged || result.contentApplied || hasAuthoritativePage || hasFallbackPage || timelineEntriesChanged)
                     publish(entry, verified = entry.anchored && !entry.partial && result.verified && entry.eventError == null && entry.pageError == null)
                 if (!settled) return@withLock false
-                if (follow) { entry.followupPages++; entry.followupCoverage = result.state.covered }
+                if (follow) { entry.followupPages++; entry.followupCoverage = sanitizedState.covered }
                 if (result.verified && entry.eventError == null && !overtaken && !hasFill && entry.replacing == null) {
                     entry.followupPages = 0; entry.followupCoverage = null
                     val receipt = result.operations.filter { it.fillResponse }.maxOfOrNull { it.id }
@@ -1538,11 +1619,13 @@ class HubChatRepository(
                 result.operations.forEach { operation ->
                     synchronized(entry.operations) { entry.operations[operation.id] }?.complete(emptyList())
                 }
+                markOperationsConsumed(entry, result.operations)
                 continue
             }
             result.operations.forEach { operation ->
                 synchronized(entry.operations) { entry.operations[operation.id] }?.complete(operation.requests)
             }
+            markOperationsConsumed(entry, result.operations)
             // FetchRange (initial OpenFold, continuation and changed-fold Range) and FetchOlder are owned by
             // their awaitActionsAsync operations, never by generic catch-up dispatch.
             dispatch(entry, result.requests.filterNot { it is Action.FetchRange || it is Action.FetchOlder })
@@ -1640,6 +1723,10 @@ class HubChatRepository(
                 entry.pendingBacklogFallbacks.remove(id)
                 entry.pendingLivePushItems.remove(id)
                 entry.pendingUnanchoredIncremental.remove(id)
+            }
+        } else {
+            synchronized(entry.operations) {
+                if (id > entry.lastSubmittedOperation) entry.lastSubmittedOperation = id
             }
         }
         onAccepted()
@@ -2276,7 +2363,8 @@ class HubChatRepository(
             if (entry.replacing != null) return@withLock null
             // Every page, catch-up and push of a chat saves through here: one nobody observes stops growing.
             if (trimUnobserved(entry)) publish(entry)
-            entry.reducer.cacheSnapshot()
+            val raw = entry.reducer.cacheSnapshot()
+            clearBoundaries[entry.key]?.sanitize(raw) ?: raw
         } ?: return@withLock
         try {
             cache.save(entry.key, snapshot)
