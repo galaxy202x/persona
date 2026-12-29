@@ -83,11 +83,6 @@ internal class ChatRealtimeState(private val key: SessionKey) {
         return transcript.any { it.kind == "tool_use" && it.toolUseId == event.callId }.also { if (it) invalidate() }
     }
 
-    fun draftTexts(): Set<String> = buildSet {
-        active?.item?.text?.takeIf(String::isNotEmpty)?.let(::add)
-        drafts.forEach { draft -> draft.item.text?.takeIf(String::isNotEmpty)?.let(::add) }
-    }
-
     fun reset() {
         drafts.clear(); active = null; aliases.clear(); canonicalIds.clear(); exposedCanonicalIds = emptyMap()
         tools.clear(); screen = null; screenAfter = null

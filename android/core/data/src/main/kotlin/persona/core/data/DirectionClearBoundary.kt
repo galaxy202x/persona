@@ -1,5 +1,7 @@
 package persona.core.data
 
+import java.time.Instant
+import java.time.OffsetDateTime
 import persona.core.contracts.Item
 import persona.core.contracts.api.DirectionClearResponse
 
@@ -15,8 +17,16 @@ internal data class DirectionClearBoundary(
     val clearFloorAt: String?,
     val retiredHistories: Set<String> = emptySet(),
 ) {
+    private val clearFloorAtInstant: Instant? = parseInstant(clearFloorAt)
+
     fun rejectsHistory(incomingHistory: String?): Boolean =
         incomingHistory != null && incomingHistory != history && incomingHistory in retiredHistories
+
+    fun rejectsScreenAt(ts: String?): Boolean {
+        val floor = clearFloorAtInstant ?: return false
+        val eventInstant = parseInstant(ts) ?: return false
+        return eventInstant.isBefore(floor)
+    }
 
     /**
      * Returns true when a same-history payload carries no items or watermark beyond [clearFloorSeq],
@@ -66,19 +76,39 @@ internal data class DirectionClearBoundary(
     /**
      * Advances the active boundary segment when the session moves to a non-retired successor history
      * (such as a normal model/runtime switch after clear), retiring the previous active history
-     * while preserving all previously retired histories.
+     * while preserving [clearFloorAt] and all previously retired histories.
      */
     fun advanceTo(nextHistory: String): DirectionClearBoundary {
         if (nextHistory.isBlank() || nextHistory == history || rejectsHistory(nextHistory)) return this
         return copy(
             history = nextHistory,
             clearFloorSeq = 0,
-            clearFloorAt = null,
             retiredHistories = retiredHistories + history,
         )
     }
 
     companion object {
+        private fun parseInstant(raw: String?): Instant? {
+            val trimmed = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
+            return runCatching { OffsetDateTime.parse(trimmed).toInstant() }.getOrNull()
+        }
+
+        private fun mergeFloorAt(incoming: String?, previous: DirectionClearBoundary?): String? {
+            val candidate = incoming?.takeIf(String::isNotBlank)
+            val prior = previous?.clearFloorAt?.takeIf(String::isNotBlank)
+            if (candidate == null) return prior
+            if (prior == null) return candidate
+            val candidateInstant = parseInstant(candidate)
+            val priorInstant = previous?.clearFloorAtInstant
+            return when {
+                candidateInstant != null && priorInstant != null ->
+                    if (candidateInstant.isBefore(priorInstant)) prior else candidate
+                candidateInstant != null -> candidate
+                priorInstant != null -> prior
+                else -> candidate
+            }
+        }
+
         fun fromReceipt(
             receipt: DirectionClearResponse,
             previous: DirectionClearBoundary?,
@@ -87,7 +117,7 @@ internal data class DirectionClearBoundary(
         ): DirectionClearBoundary? {
             val history = receipt.history?.takeIf(String::isNotBlank) ?: return null
             val floorSeq = receipt.clearFloorSeq?.takeIf { it >= 0 } ?: return null
-            val floorAt = receipt.clearFloorAt?.takeIf(String::isNotBlank)
+            val floorAt = mergeFloorAt(receipt.clearFloorAt, previous)
             val epoch = receipt.epoch
             if (epoch <= 0L) return null
             if (previous != null) {
