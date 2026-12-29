@@ -126,6 +126,11 @@ class HubChatRepository(
         /** Live streaming delta buffered while [replacing] holds the previous history on screen. Guarded by [lock]. */
         var pendingReplacementDelta: DeltaEvent? = null
         var pendingReplacementDeltaEnded = false
+        var pendingReplacementDeltaClearGeneration = 0L
+        /** Non-empty draft texts active at the last direction clear so delayed pre-clear stream chunks cannot resurrect them. Guarded by [lock]. */
+        val retiredDeltaPrefixes = mutableSetOf<String>()
+        /** Last pre-clear assistant text retired by direction clear until a post-clear turn starts. Guarded by [lock]. */
+        var retiredRecordedAssistantText: String? = null
         /**
          * Nothing has come from the hub for this chat yet: its first page is on its way, or was refused as not_loaded
          * and waits for the watch ([notLoadedWait]). With nothing cached the chat shows its loading state meanwhile, not
@@ -342,23 +347,47 @@ class HubChatRepository(
                         }
                     }
                     is DeltaEvent -> existing(SessionKey(event.machineId, event.sessionId))?.let { entry ->
+                        val clearGen = entry.clearGeneration.get()
                         entry.ready.await()
                         entry.lock.withLock {
+                            if (entry.clearGeneration.get() != clearGen) return@withLock
+                            val boundary = clearBoundaries[entry.key]
+                            if (boundary != null && boundary.rejectsHistory(entry.reducer.history)) return@withLock
                             if (entry.replacing != null) {
+                                if (boundary != null && boundary.rejectsHistory(entry.replacing?.history)) return@withLock
                                 entry.reconnected = false
                                 if (!event.turnFinished) {
+                                    if (isRetiredDeltaLocked(entry, event.text)) return@withLock
+                                    clearRetiredDeltaGuardsLocked(entry)
                                     entry.pendingReplacementDelta = event
+                                    entry.pendingReplacementDeltaClearGeneration = clearGen
                                     entry.pendingReplacementDeltaEnded = false
                                 } else {
+                                    if (clearRetiredDeltaGuardsLocked(entry)) {
+                                        entry.stopRequested = false
+                                        return@withLock
+                                    }
                                     entry.stopRequested = false
                                     entry.deltaWindow?.cancel()
                                     entry.deltaWindow = null
+                                    entry.pendingReplacementDeltaClearGeneration = clearGen
                                     entry.pendingReplacementDeltaEnded = true
                                     requestSync(entry.key)
                                 }
                                 return@withLock
                             }
-                            entry.realtime.delta(event, entry.reducer.items)
+                            if (event.turnFinished) {
+                                if (clearRetiredDeltaGuardsLocked(entry)) {
+                                    entry.reconnected = false
+                                    entry.stopRequested = false
+                                    return@withLock
+                                }
+                            } else {
+                                if (isRetiredDeltaLocked(entry, event.text)) return@withLock
+                                clearRetiredDeltaGuardsLocked(entry)
+                            }
+                            val minSeq = boundary?.takeIf { it.history == entry.reducer.history }?.clearFloorSeq ?: 0
+                            entry.realtime.delta(event, entry.reducer.items, minSeq)
                             entry.reconnected = false
                             if (!event.turnFinished) {
                                 entry.turnDurationSeconds = null
@@ -375,9 +404,18 @@ class HubChatRepository(
                             }
                         }
                     }
-                    is ScreenEvent -> update(SessionKey(event.machineId, event.sessionId)) { entry ->
-                        entry.realtime.screen(event, entry.reducer.items)
-                        if (event.status in listOf("idle", "done", "offline", "blocked")) entry.stopRequested = false
+                    is ScreenEvent -> existing(SessionKey(event.machineId, event.sessionId))?.let { entry ->
+                        val clearGen = entry.clearGeneration.get()
+                        entry.ready.await()
+                        entry.lock.withLock {
+                            if (entry.clearGeneration.get() != clearGen) return@withLock
+                            val boundary = clearBoundaries[entry.key]
+                            if (boundary != null && boundary.rejectsHistory(entry.reducer.history)) return@withLock
+                            val minSeq = boundary?.takeIf { it.history == entry.reducer.history }?.clearFloorSeq ?: 0
+                            entry.realtime.screen(event, entry.reducer.items, minSeq)
+                            if (event.status in listOf("idle", "done", "offline", "blocked")) entry.stopRequested = false
+                            publish(entry)
+                        }
                     }
                     // Every open session records the call, but only the one showing its row is rebuilt (#5341).
                     is ToolCallEvent -> retainedEntries().forEach { entry -> entry.lock.withLock {
@@ -763,49 +801,52 @@ class HubChatRepository(
         val entry = synchronized(entries) { entry(session).also { it.clearPinCount++ } }
         try {
             entry.ready.await()
-            val (boundary, startedOnTarget, clearedState) = entry.lock.withLock<Triple<DirectionClearBoundary, Boolean, ContinuityAdapter.State>?> {
-                val currentHistory = entry.reducer.history
-                recordSeenHistoryLocked(entry, currentHistory)
-                val next = DirectionClearBoundary.fromReceipt(
-                    receipt = receipt,
-                    previous = clearBoundaries[session],
-                    previousHistory = currentHistory,
-                    seenHistories = entry.seenHistories,
-                ) ?: return@withLock null
-                clearBoundaries[session] = next
-                entry.clearGeneration.incrementAndGet()
-                recordSeenHistoryLocked(entry, next.history)
-                val cleared = ContinuityAdapter.State(
-                    items = emptyList(),
-                    history = next.history,
-                    covered = next.clearFloorSeq,
-                    hasMore = false,
-                    loadedOnce = true,
-                )
-                val onTarget = currentHistory == next.history
-                if (!entry.continuity.asynchronous) {
-                    if (onTarget) {
-                        val sanitized = next.sanitize(entry.reducer)
-                        if (sanitized != entry.reducer) entry.continuity.accept(Input.Restore(sanitized))
-                        entry.replacing = null
+            currentCoroutineContext().ensureActive()
+            withContext(NonCancellable) {
+                val plan: DirectionClearPlan = entry.lock.withLock<DirectionClearPlan?> {
+                    val currentHistory = entry.reducer.history
+                    recordSeenHistoryLocked(entry, currentHistory)
+                    val next = DirectionClearBoundary.fromReceipt(
+                        receipt = receipt,
+                        previous = clearBoundaries[session],
+                        previousHistory = currentHistory,
+                        seenHistories = entry.seenHistories,
+                    ) ?: return@withLock null
+                    clearBoundaries[session] = next
+                    entry.clearGeneration.incrementAndGet()
+                    recordSeenHistoryLocked(entry, next.history)
+                    val cleared = ContinuityAdapter.State(
+                        items = emptyList(),
+                        history = next.history,
+                        covered = next.clearFloorSeq,
+                        hasMore = false,
+                        loadedOnce = true,
+                    )
+                    val onTarget = currentHistory == next.history
+                    retireRealtimeForDirectionClearLocked(entry, next, onTarget)
+                    if (!entry.continuity.asynchronous) {
+                        if (onTarget) {
+                            val sanitized = next.sanitize(entry.reducer)
+                            if (sanitized != entry.reducer) entry.continuity.accept(Input.Restore(sanitized))
+                            publish(entry, verified = entry.state.value.verified)
+                        } else {
+                            entry.continuity.accept(Input.Restore(cleared))
+                            resetEntryForDirectionClearLocked(entry, next.history, resetRealtime = false)
+                            publish(entry, verified = true)
+                        }
+                    } else if (onTarget) {
+                        val sanitized = next.sanitize(entry.appliedContinuity)
+                        if (sanitized != entry.appliedContinuity) entry.appliedContinuity = sanitized
                         publish(entry, verified = entry.state.value.verified)
-                    } else {
-                        entry.continuity.accept(Input.Restore(cleared))
-                        resetEntryForDirectionClearLocked(entry, next.history)
-                        publish(entry, verified = true)
                     }
-                } else if (onTarget) {
-                    val sanitized = next.sanitize(entry.appliedContinuity)
-                    if (sanitized != entry.appliedContinuity) entry.appliedContinuity = sanitized
-                    entry.replacing = null
-                    publish(entry, verified = entry.state.value.verified)
+                    DirectionClearPlan(next, onTarget, cleared)
+                } ?: return@withContext
+                if (entry.continuity.asynchronous) {
+                    applyDirectionClearAsyncBarrier(entry, session, plan.boundary, plan.startedOnTarget, plan.clearedState)
                 }
-                Triple(next, onTarget, cleared)
-            } ?: return
-            if (entry.continuity.asynchronous) {
-                applyDirectionClearAsyncBarrier(entry, session, boundary, startedOnTarget, clearedState)
+                persistDirectionClear(entry, plan.boundary)
             }
-            persistDirectionClear(entry, boundary)
+            currentCoroutineContext().ensureActive()
         } finally {
             synchronized(entries) {
                 entry.clearPinCount--
@@ -867,12 +908,12 @@ class HubChatRepository(
                     entry.replacing = null
                     publish(entry, verified = entry.state.value.verified)
                 } else {
-                    resetEntryForDirectionClearLocked(entry, boundary.history)
+                    resetEntryForDirectionClearLocked(entry, boundary.history, resetRealtime = false)
                     publish(entry, verified = true)
                 }
             } else {
                 entry.appliedContinuity = clearedState
-                resetEntryForDirectionClearLocked(entry, boundary.history)
+                resetEntryForDirectionClearLocked(entry, boundary.history, resetRealtime = true)
                 publish(entry, verified = true)
             }
         }
@@ -942,19 +983,74 @@ class HubChatRepository(
         if (!history.isNullOrBlank()) entry.seenHistories.add(history)
     }
 
-    private fun advanceClearBoundary(key: SessionKey, nextHistory: String?) {
-        val candidate = nextHistory?.takeIf(String::isNotBlank) ?: return
-        clearBoundaries.computeIfPresent(key) { _, existing -> existing.advanceTo(candidate) }
+    private fun advanceClearBoundary(key: SessionKey, nextHistory: String?): Boolean {
+        val candidate = nextHistory?.takeIf(String::isNotBlank) ?: return false
+        var advanced = false
+        clearBoundaries.computeIfPresent(key) { _, existing ->
+            val updated = existing.advanceTo(candidate)
+            if (updated !== existing) advanced = true
+            updated
+        }
+        return advanced
     }
 
-    private fun resetEntryForDirectionClearLocked(entry: Entry, history: String) {
+    private fun advanceClearBoundaryLocked(entry: Entry, nextHistory: String?) {
+        if (advanceClearBoundary(entry.key, nextHistory)) {
+            clearRetiredDeltaGuardsLocked(entry)
+        }
+    }
+
+    private fun retireRealtimeForDirectionClearLocked(
+        entry: Entry,
+        boundary: DirectionClearBoundary,
+        onTarget: Boolean,
+    ) {
+        val activeOrPendingDrafts = entry.realtime.draftTexts()
+        if (activeOrPendingDrafts.isNotEmpty()) {
+            entry.retiredDeltaPrefixes.addAll(activeOrPendingDrafts)
+        }
+        entry.pendingReplacementDelta?.text?.takeIf(String::isNotEmpty)?.let(entry.retiredDeltaPrefixes::add)
+        val retiredAssistantText = entry.reducer.items.lastOrNull { item ->
+            item.role == "assistant" && !item.text.isNullOrEmpty() &&
+                (!onTarget || item.seq <= boundary.clearFloorSeq)
+        }?.text
+        if (!retiredAssistantText.isNullOrEmpty()) {
+            entry.retiredRecordedAssistantText = retiredAssistantText
+        }
+        resetRealtimeForDirectionClearLocked(entry)
+    }
+
+    private fun resetRealtimeForDirectionClearLocked(entry: Entry) {
         entry.replacing = null
         entry.pendingReplacementDelta = null
         entry.pendingReplacementDeltaEnded = false
+        entry.pendingReplacementDeltaClearGeneration = entry.clearGeneration.get()
         entry.deltaWindow?.cancel()
         entry.deltaWindow = null
         entry.deltaDirty = false
         entry.realtime.reset()
+    }
+
+    private fun isRetiredDeltaLocked(entry: Entry, text: String): Boolean {
+        if (text.isEmpty()) return false
+        if (entry.retiredDeltaPrefixes.any { retired -> text.startsWith(retired) }) return true
+        val retiredRecorded = entry.retiredRecordedAssistantText
+        return retiredRecorded != null && text.startsWith(retiredRecorded)
+    }
+
+    private fun clearRetiredDeltaGuardsLocked(entry: Entry): Boolean {
+        val hadRetired = entry.retiredDeltaPrefixes.isNotEmpty() || entry.retiredRecordedAssistantText != null
+        entry.retiredDeltaPrefixes.clear()
+        entry.retiredRecordedAssistantText = null
+        return hadRetired
+    }
+
+    private fun resetEntryForDirectionClearLocked(
+        entry: Entry,
+        history: String,
+        resetRealtime: Boolean = true,
+    ) {
+        if (resetRealtime) resetRealtimeForDirectionClearLocked(entry) else entry.replacing = null
         entry.tailBranches = emptyList()
         entry.tailBranchesHistory = history
         entry.timelineEntries.clear()
@@ -1385,6 +1481,7 @@ class HubChatRepository(
      * repeats while chunks keep arriving and closes after a quiet window, so a later chunk publishes at once again.
      */
     private fun scheduleDeltaPublish(entry: Entry) {
+        val clearGen = entry.clearGeneration.get()
         entry.deltaDirty = true
         if (entry.deltaWindow?.isActive == true) return
         entry.deltaDirty = false
@@ -1393,6 +1490,7 @@ class HubChatRepository(
             while (true) {
                 delay(deltaPublishWindowMillis)
                 val quiet = entry.lock.withLock {
+                    if (entry.clearGeneration.get() != clearGen) return@withLock true
                     if (!entry.deltaDirty) { entry.deltaWindow = null; true }
                     else { entry.deltaDirty = false; publish(entry); false }
                 }
@@ -1518,7 +1616,7 @@ class HubChatRepository(
         val result = acceptSyncLocked(entry, input)
         if (result.rejected) return@withLock emptyList()
         recordSeenHistoryLocked(entry, result.state.history)
-        advanceClearBoundary(entry.key, result.state.history)
+        advanceClearBoundaryLocked(entry, result.state.history)
         val isAuthoritativeBacklog = input.batch.backlog && !fallback
         if (isAuthoritativeBacklog) {
             markAnchoredLocked(entry)
@@ -1564,7 +1662,7 @@ class HubChatRepository(
                 recordSeenHistoryLocked(entry, previousHistory)
                 entry.appliedContinuity = sanitizedState
                 recordSeenHistoryLocked(entry, sanitizedState.history)
-                advanceClearBoundary(entry.key, sanitizedState.history)
+                advanceClearBoundaryLocked(entry, sanitizedState.history)
                 var hasAuthoritativeBacklog = false
                 var hasAuthoritativeReload = false
                 var hasNonFallbackAfter = false
@@ -1975,7 +2073,7 @@ class HubChatRepository(
                         val result = acceptSyncLocked(entry, input)
                         if (result.rejected) return@withLock
                         recordSeenHistoryLocked(entry, result.state.history)
-                        advanceClearBoundary(entry.key, result.state.history)
+                        advanceClearBoundaryLocked(entry, result.state.history)
                         val overtaken = result.state.items.any { it.seq > result.state.covered }
                         if (!overtaken && !entry.continuity.behind) {
                             markAnchoredLocked(entry)
@@ -2305,7 +2403,7 @@ class HubChatRepository(
                                     val result = acceptSyncLocked(entry, input)
                                     if (result.rejected) return@withLock emptyList()
                                     recordSeenHistoryLocked(entry, result.state.history)
-                                    advanceClearBoundary(entry.key, result.state.history)
+                                    advanceClearBoundaryLocked(entry, result.state.history)
                                     if (page.items.isNotEmpty()) entry.liveUpdatedAfterPage = true
                                     val overtaken = result.state.items.any { it.seq > result.state.covered }
                                     val caughtUp = !page.moreAfter && result.gap == Gap.None && !overtaken && result.requests.isEmpty()
@@ -2361,7 +2459,7 @@ class HubChatRepository(
                                     val result = acceptSyncLocked(entry, input)
                                     if (result.rejected) return@withLock emptyList()
                                     recordSeenHistoryLocked(entry, result.state.history)
-                                    advanceClearBoundary(entry.key, result.state.history)
+                                    advanceClearBoundaryLocked(entry, result.state.history)
                                     val overtaken = result.state.items.any { it.seq > result.state.covered }
                                     val settledTail = !overtaken && !entry.continuity.behind
                                     if (settledTail) {
@@ -2539,7 +2637,7 @@ class HubChatRepository(
         if (entry.seenHistory != entry.reducer.history) {
             recordSeenHistoryLocked(entry, entry.seenHistory)
             recordSeenHistoryLocked(entry, entry.reducer.history)
-            advanceClearBoundary(entry.key, entry.reducer.history)
+            advanceClearBoundaryLocked(entry, entry.reducer.history)
             if (entry.seenHistory != null) {
                 entry.realtime.reset()
                 entry.turnDurationSeconds = null
@@ -2556,14 +2654,22 @@ class HubChatRepository(
         if (entry.pendingReplacementDelta != null || entry.pendingReplacementDeltaEnded) {
             val bufferedDelta = entry.pendingReplacementDelta
             val bufferedEnd = entry.pendingReplacementDeltaEnded
+            val bufferedGen = entry.pendingReplacementDeltaClearGeneration
             entry.pendingReplacementDelta = null
             entry.pendingReplacementDeltaEnded = false
-            if (bufferedDelta != null) entry.realtime.delta(bufferedDelta, recorded)
-            if (bufferedEnd) entry.realtime.finish()
+            val activeBoundary = clearBoundaries[entry.key]
+            val allowed = bufferedGen == entry.clearGeneration.get() &&
+                activeBoundary?.rejectsHistory(entry.reducer.history) != true
+            if (allowed) {
+                val minSeq = activeBoundary?.takeIf { it.history == entry.reducer.history }?.clearFloorSeq ?: 0
+                if (bufferedDelta != null) entry.realtime.delta(bufferedDelta, recorded, minSeq)
+                if (bufferedEnd) entry.realtime.finish()
+            }
         }
         val userId = recorded.lastOrNull { it.startsRecordedTurn }?.id
         if (entry.lastUserId != userId) {
             if (entry.lastUserId != null) entry.turnDurationSeconds = null
+            if (userId != null) entry.retiredRecordedAssistantText = null
             entry.lastUserId = userId
         }
         if (entry.durationItems !== recorded) {
@@ -2590,12 +2696,13 @@ class HubChatRepository(
             entry.realtime.finish()
             entry.reconnected = false
         }
-        val items = entry.realtime.structuralItems(recorded)
+        val clearBoundary = clearBoundaries[entry.key]?.takeIf { it.history == entry.reducer.history }
+        val minSeq = clearBoundary?.clearFloorSeq ?: 0
+        val items = entry.realtime.structuralItems(recorded, minSeq)
         entry.realtime.publishLiveText(recorded)
         // Loading while the hub has not answered for the chat yet and nothing was restored from disk cache:
         // an unanchored incremental push or live draft arriving before the first page must not hide initial loading (#32010).
         val initialLoading = entry.firstPagePending && (items.isEmpty() || (!entry.anchored && !entry.restoredFromCache))
-        val clearBoundary = clearBoundaries[entry.key]?.takeIf { it.history == entry.reducer.history }
         entry.state.update { it.copy(items = items, loading = initialLoading,
             history = entry.reducer.history,
             clearFloorSeq = clearBoundary?.clearFloorSeq,
@@ -2635,6 +2742,12 @@ class HubChatRepository(
         put("type", type); put("machine_id", session.machineId); put("session_id", session.sessionId)
     }
     private fun part(item: Item) = item.id.substringAfterLast('#').toIntOrNull() ?: 0
+
+    private data class DirectionClearPlan(
+        val boundary: DirectionClearBoundary,
+        val startedOnTarget: Boolean,
+        val clearedState: ContinuityAdapter.State,
+    )
 
     private sealed interface PushPlan {
         data object Ignore : PushPlan

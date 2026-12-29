@@ -23,6 +23,7 @@ internal class ChatRealtimeState(private val key: SessionKey) {
     private var screen: Item? = null
     private var screenAfter: String? = null
     private var projectedTranscript: List<Item>? = null
+    private var projectedMinSeq: Int = 0
     private var projectedItems: Projection? = null
     private var exposedDraft: Draft? = null
     private var exposedStreamingIds: Set<String> = emptySet()
@@ -44,13 +45,13 @@ internal class ChatRealtimeState(private val key: SessionKey) {
 
     private fun invalidate() { projectedTranscript = null; projectedItems = null }
 
-    fun delta(event: DeltaEvent, items: List<Item>) {
+    fun delta(event: DeltaEvent, items: List<Item>, minSeq: Int = 0) {
         if (event.turnFinished) {
             finish()
             return
         }
         val draft = active ?: Draft(Item("realtime-delta:${key.path}:${++nextId}#0",
-            nextSeq(items), role = "assistant", kind = "text"), items.lastOrNull()).also {
+            nextSeq(items, minSeq), role = "assistant", kind = "text"), items.lastOrNull()).also {
             drafts += it
             active = it
             // Only a new row is structural. Later deltas travel through that row's stable live-list view.
@@ -61,11 +62,12 @@ internal class ChatRealtimeState(private val key: SessionKey) {
 
     fun finish() { active = null; screen = null; invalidate() }
 
-    fun screen(event: ScreenEvent, items: List<Item>) {
+    fun screen(event: ScreenEvent, items: List<Item>, minSeq: Int = 0) {
         invalidate()
         screenAfter = items.lastOrNull()?.id
         screen = event.text.takeIf { it.isNotEmpty() }?.let {
-            Item("realtime-screen:${key.path}#0", screen?.seq ?: nextSeq(items),
+            val seq = screen?.seq?.takeIf { existing -> existing > minSeq } ?: nextSeq(items, minSeq)
+            Item("realtime-screen:${key.path}#0", seq,
                 ts = event.ts.takeIf { parseTime(it) != null }, role = "system", kind = "notice", text = it)
         }
     }
@@ -79,6 +81,11 @@ internal class ChatRealtimeState(private val key: SessionKey) {
         if (tools.size > 128) tools.remove(tools.keys.first())
         // Without its row nothing shown changes; the row arrives in a new transcript list, which misses the cache.
         return transcript.any { it.kind == "tool_use" && it.toolUseId == event.callId }.also { if (it) invalidate() }
+    }
+
+    fun draftTexts(): Set<String> = buildSet {
+        active?.item?.text?.takeIf(String::isNotEmpty)?.let(::add)
+        drafts.forEach { draft -> draft.item.text?.takeIf(String::isNotEmpty)?.let(::add) }
     }
 
     fun reset() {
@@ -118,13 +125,13 @@ internal class ChatRealtimeState(private val key: SessionKey) {
         active?.let { draft -> draft.liveText.value = draft.shownText(transcript) }
     }
 
-    fun items(transcript: List<Item>): List<Item> = projection(transcript).live
+    fun items(transcript: List<Item>, minSeq: Int = 0): List<Item> = projection(transcript, minSeq).live
 
     /** Immutable structural rows for a published snapshot; ordinary text stays in the holders/view instead. */
-    fun structuralItems(transcript: List<Item>): List<Item> = projection(transcript).structural
+    fun structuralItems(transcript: List<Item>, minSeq: Int = 0): List<Item> = projection(transcript, minSeq).structural
 
-    private fun projection(transcript: List<Item>): Projection {
-        if (projectedTranscript === transcript) projectedItems?.let { return it }
+    private fun projection(transcript: List<Item>, minSeq: Int = 0): Projection {
+        if (projectedTranscript === transcript && projectedMinSeq == minSeq) projectedItems?.let { return it }
         val claimed = aliases.keys.toMutableSet()
         val pending = mutableListOf<Item>()
         val overlays = mutableMapOf<String, String>()
@@ -160,7 +167,7 @@ internal class ChatRealtimeState(private val key: SessionKey) {
                     retained += draft
                 } else if (draft === active) retained += draft
             } else if (nextUser == null) {
-                pending += draft.item.copy(seq = nextSeq(transcript))
+                pending += draft.item.copy(seq = nextSeq(transcript, minSeq))
                 retained += draft
             }
             if (nextUser != null && draft === active) active = null
@@ -171,13 +178,14 @@ internal class ChatRealtimeState(private val key: SessionKey) {
             val tool = item.toolUseId?.let(tools::get).takeIf { item.kind == "tool_use" }
             val mapped = if (tool == null) item else item.copy(toolName = tool.name, toolInput = tool.args)
             overlays[item.id]?.let { mapped.copy(text = it) } ?: mapped
-        } + pending + listOfNotNull(screen?.copy(seq = nextSeq(transcript))))
+        } + pending + listOfNotNull(screen?.copy(seq = nextSeq(transcript, minSeq))))
             .sortedWith(order).map { item ->
                 val id = displayId(item.id)
                 if (id == item.id) item else item.copy(id = id)
             }
         val result = Projection(structural, LiveItemList(structural, transcript))
         projectedTranscript = transcript
+        projectedMinSeq = minSeq
         projectedItems = result
         return result
     }
@@ -188,8 +196,8 @@ internal class ChatRealtimeState(private val key: SessionKey) {
         return if (current.startsWith(recorded) && current.length > recorded.length) current else recorded
     }
 
-    private fun nextSeq(items: List<Item>): Int =
-        (items.maxOfOrNull { maxOf(it.seq, it.fold?.throughSeq ?: it.seq) } ?: 0).let {
+    private fun nextSeq(items: List<Item>, minSeq: Int = 0): Int =
+        maxOf(minSeq, items.maxOfOrNull { maxOf(it.seq, it.fold?.throughSeq ?: it.seq) } ?: 0).let {
             if (it == Int.MAX_VALUE) it else it + 1
         }
 
