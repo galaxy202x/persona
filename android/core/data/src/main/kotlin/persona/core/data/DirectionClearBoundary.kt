@@ -17,6 +17,21 @@ internal data class DirectionClearBoundary(
     fun rejectsHistory(incomingHistory: String?): Boolean =
         incomingHistory != null && incomingHistory != history && incomingHistory in retiredHistories
 
+    /**
+     * Advances the active boundary segment when the session moves to a non-retired successor history
+     * (such as a normal model/runtime switch after clear), retiring the previous active history
+     * while preserving all previously retired histories.
+     */
+    fun advanceTo(nextHistory: String): DirectionClearBoundary {
+        if (nextHistory.isBlank() || nextHistory == history || rejectsHistory(nextHistory)) return this
+        return copy(
+            history = nextHistory,
+            clearFloorSeq = 0,
+            clearFloorAt = null,
+            retiredHistories = retiredHistories + history,
+        )
+    }
+
     companion object {
         fun fromReceipt(
             receipt: DirectionClearResponse,

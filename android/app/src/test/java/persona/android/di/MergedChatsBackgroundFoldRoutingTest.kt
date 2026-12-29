@@ -17,12 +17,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.ItemsResponse
 import persona.core.contracts.ServerEvent
+import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ChatTransport
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.ItemsQuery
 import persona.core.contracts.api.SessionsRepository
+import persona.core.data.CachedChat
 import persona.core.data.ChatDataRepositories
 import persona.core.data.ChatItemsCache
 import persona.core.data.HubChatRepository
@@ -74,8 +76,18 @@ class MergedChatsBackgroundFoldRoutingTest {
             val repository = HubChatRepository(
                 transport = transport,
                 connection = connection,
-                cache = proxy<ChatItemsCache> { _, method, _ -> defaultFor(method.returnType) },
-                sessions = proxy<SessionsRepository> { _, method, _ -> defaultFor(method.returnType) },
+                cache = proxy<ChatItemsCache> { _, method, _ ->
+                    when (method.name) {
+                        "load" -> CachedChat()
+                        else -> defaultFor(method.returnType)
+                    }
+                },
+                sessions = proxy<SessionsRepository> { _, method, _ ->
+                    when (method.name) {
+                        "getSessions" -> MutableStateFlow(emptyList<Session>())
+                        else -> defaultFor(method.returnType)
+                    }
+                },
                 scope = scope,
             )
 
