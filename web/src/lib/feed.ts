@@ -2264,8 +2264,8 @@ function earliestFeedSince(...values: (string | undefined)[]): string | undefine
  *  `beforeAt` lowers the read's start for cards the caller already holds but that predate the watermark and still lack a
  *  verdict; it does not replace the watermark, and draining the wider window advances it as usual.
  *  `manager` routes the read explicitly to the card's owning manager (e.g. multi-manager 409 conflict recovery). */
-export async function loadFeed(conversation: string, { main = false, beforeAt, manager }: {
-  main?: boolean; beforeAt?: string; manager?: string;
+export async function loadFeed(conversation: string, { main = false, beforeAt, manager, waitForInFlight = false }: {
+  main?: boolean; beforeAt?: string; manager?: string; waitForInFlight?: boolean;
 } = {}) {
   if (deletedConversationID(conversation)) return;
   const epoch = feedGeneration();
@@ -2277,7 +2277,8 @@ export async function loadFeed(conversation: string, { main = false, beforeAt, m
     }
     if (manager) queuedFeedManagers.set(conversation, manager);
     again.add(conversation);
-    return inFlight;
+    if (waitForInFlight) return inFlight;
+    return;
   }
   const run = (async () => {
     let nextBeforeAt = beforeAt;

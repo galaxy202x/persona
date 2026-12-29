@@ -314,8 +314,9 @@ async function reconcileConflict(card: FeedItem, conflict: ApiError, owner: stri
     applyDraftReceipt(card, currentCard(card).body, item, owner);
     return;
   }
-  await loadFeed(card.conversation, { beforeAt: feedBeforeAt(card.at), manager: owner });
-  if (!isDraftSettled(card) && !isDraftSettled(currentCard(card))) throw conflict;
+  await loadFeed(card.conversation, { beforeAt: feedBeforeAt(card.at), manager: owner, waitForInFlight: true });
+  const latest = getFeedState().feeds[card.conversation]?.find((it) => it.id === card.id);
+  if (latest && !isDraftSettled(latest)) throw conflict;
 }
 
 /** Resolve only this draft on the hub. Send and dismiss share a synchronous admission guard. */
