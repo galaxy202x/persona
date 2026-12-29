@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // #32808: an opened outermost summary's header stays at the top of the chat while its steps scroll, with Collapse.
+import { readFileSync } from "node:fs";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -9,6 +10,7 @@ import { forgetExpanded } from "./expanded";
 import { turnCapsule } from "./TurnStatusCapsule";
 import { WorkGroup, type WorkProps } from "./WorkGroup";
 import { workHeadCover } from "./work-head";
+import { watchWorkHead } from "./work-head-watch";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -18,10 +20,10 @@ const outer = (live = false): WorkGroupNode => ({ kind: "group", id: "outer", li
 const props: WorkProps = { mid: "m", sid: "s", scope: "pin:", expandFold: async () => {}, agentStatus: () => "completed" };
 
 // one observer per chat scroller: the test reports the mark's place as the browser would
-let observers: { cb: IntersectionObserverCallback; targets: Element[] }[] = [];
+let observers: { cb: IntersectionObserverCallback; options?: IntersectionObserverInit; targets: Element[] }[] = [];
 class FakeObserver {
   targets: Element[] = [];
-  constructor(cb: IntersectionObserverCallback) { observers.push({ cb, targets: this.targets }); }
+  constructor(cb: IntersectionObserverCallback, options?: IntersectionObserverInit) { observers.push({ cb, options, targets: this.targets }); }
   observe(el: Element) { this.targets.push(el); }
   unobserve(el: Element) { this.targets.splice(this.targets.indexOf(el), 1); }
   disconnect() { this.targets.length = 0; }
@@ -142,4 +144,58 @@ it("a jump to a row inside an opened summary lands below its header; anywhere el
   const outside = document.createElement("div");
   scroller.append(outside);
   expect(workHeadCover(outside)).toBe(0);
+});
+
+it("marks stuck as soon as the 1 px mark straddles the scroller top", async () => {
+  draw(outer());
+  await open();
+  Object.defineProperty(head(), "offsetHeight", { configurable: true, value: 24 });
+  expect(observers[0]?.options?.threshold).toEqual([0, 1]);
+  act(() => {
+    for (const o of observers) for (const target of o.targets) {
+      o.cb([{ target, isIntersecting: true, rootBounds: { top: 100 } as DOMRectReadOnly, boundingClientRect: { top: 99.5 } as DOMRectReadOnly } as IntersectionObserverEntry], {} as IntersectionObserver);
+    }
+  });
+  expect(group().hasAttribute("data-stuck")).toBe(true);
+  expect(group().style.getPropertyValue("--sticky-top")).toBe("31px");
+  act(() => {
+    for (const o of observers) for (const target of o.targets) {
+      o.cb([{ target, isIntersecting: true, rootBounds: { top: 100 } as DOMRectReadOnly, boundingClientRect: { top: 100 } as DOMRectReadOnly } as IntersectionObserverEntry], {} as IntersectionObserver);
+    }
+  });
+  expect(group().hasAttribute("data-stuck")).toBe(false);
+});
+
+it("marks stuck synchronously on attach when the mark is already above the scroller top", () => {
+  const box = document.createElement("div");
+  box.setAttribute("data-work-group", "done");
+  box.setAttribute("data-pin", "");
+  const wrap = document.createElement("span");
+  const mark = document.createElement("span");
+  wrap.append(mark);
+  const btn = document.createElement("button");
+  Object.defineProperty(btn, "offsetHeight", { configurable: true, value: 24 });
+  box.append(wrap, btn);
+  scroller.append(box);
+  vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue({ top: 100 } as DOMRect);
+  vi.spyOn(mark, "getBoundingClientRect").mockReturnValue({ top: 40 } as DOMRect);
+
+  const stop = watchWorkHead(mark, box);
+  expect(box.hasAttribute("data-stuck")).toBe(true);
+  expect(box.style.getPropertyValue("--sticky-top")).toBe("31px");
+  stop();
+  expect(box.hasAttribute("data-stuck")).toBe(false);
+  expect(box.style.getPropertyValue("--sticky-top")).toBe("");
+});
+
+it("pairs position: sticky with the opaque fill on [data-stuck] so a pinned-only header never overlaps transparently", () => {
+  const css = readFileSync(new URL("./work-head.css", import.meta.url), "utf8");
+  const pinRules = css.split("\n").filter((line) => line.includes("[data-pin]"));
+  expect(pinRules.some((line) => line.includes("position: sticky"))).toBe(false);
+  const stuckHeadRule = css.split("\n").find((line) => line.startsWith("[data-chat-scroll] [data-work-group][data-stuck] > :is(button, [data-work-head])"));
+  expect(stuckHeadRule).toBeDefined();
+  expect(stuckHeadRule).toContain("position: sticky");
+  expect(stuckHeadRule).toContain("top: 0");
+  expect(stuckHeadRule).toContain("z-index: 3");
+  expect(stuckHeadRule).toContain("background: var(--work-head-fill)");
 });

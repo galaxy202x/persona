@@ -16,16 +16,18 @@ export function watchWorkHead(mark: Element, group: HTMLElement): () => void {
   let watcher = watchers.get(scroller);
   if (!watcher) {
     watcher = new IntersectionObserver((entries) => {
-      for (const e of entries) reports.get(e.target)?.(!e.isIntersecting && !!e.rootBounds && e.boundingClientRect.top < e.rootBounds.top);
-    }, { root: scroller });
+      for (const e of entries) reports.get(e.target)?.(!!e.rootBounds && e.boundingClientRect.top < e.rootBounds.top);
+    }, { root: scroller, threshold: [0, 1] });
     watchers.set(scroller, watcher);
   }
-  reports.set(mark, (stuck) => {
+  const update = (stuck: boolean) => {
     group.toggleAttribute("data-stuck", stuck);
     // read once as it sticks, not on scroll: a code block's title can reach the top only while the header is stuck
     const head = stuck && headOf(group);
     if (head) group.style.setProperty("--sticky-top", `${head.offsetHeight + EDGE}px`);
-  });
+  };
+  reports.set(mark, update);
+  if (mark.getBoundingClientRect().top < scroller.getBoundingClientRect().top + scroller.clientTop) update(true);
   watcher.observe(mark);
   const w = watcher;
   return () => {
