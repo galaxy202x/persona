@@ -290,9 +290,10 @@ class HubChatRepository(
                                 } else {
                                     entry.lock.withLock {
                                         if (entry.clearGeneration.get() != pushPlan.clearGeneration) return@withLock
-                                        entry.continuity.accept(pushPlan.input)
+                                        val result = acceptSyncLocked(entry, pushPlan.input)
+                                        if (result.rejected) return@withLock
                                         entry.partial = true
-                                        if (pushPlan.input.items.isNotEmpty()) entry.replacing = null
+                                        if (entry.reducer.items.isNotEmpty()) entry.replacing = null
                                         firstPageIn(entry)
                                         if (entry.pageErrorKind != ItemsErrorKind.Unavailable) scheduleAutoRetryLocked(entry)
                                         publish(entry, verified = false)
@@ -312,7 +313,8 @@ class HubChatRepository(
                                 } else {
                                     entry.lock.withLock {
                                         if (entry.clearGeneration.get() != pushPlan.clearGeneration) return@withLock
-                                        entry.continuity.accept(pushPlan.input)
+                                        val result = acceptSyncLocked(entry, pushPlan.input)
+                                        if (result.rejected) return@withLock
                                         publish(entry, verified = false)
                                     }
                                 }
@@ -1028,37 +1030,42 @@ class HubChatRepository(
         entry.ready.await()
         if (entry.continuity.asynchronous) { loadOlderAsync(entry); return }
         entry.requests.withLock {
-            val (action, history) = entry.lock.withLock {
+            val (action, history, clearGen) = entry.lock.withLock {
                 val action = entry.continuity.accept(Input.LoadOlder)!!.requests.firstOrNull()?.also {
                     entry.state.update { it.copy(loadingOlder = true, error = null) }
                 }
-                action to entry.reducer.history
+                Triple(action, entry.reducer.history, entry.clearGeneration.get())
             }
             val fetch = action as? Action.FetchOlder ?: return
             try {
                 val page = transport.items(session, listQuery(session, fetch.beforeSeq))
+                var applied = false
                 entry.lock.withLock {
-                    if (clearBoundaries[entry.key]?.rejectsHistory(page.history) == true ||
+                    if (entry.clearGeneration.get() != clearGen ||
+                        clearBoundaries[entry.key]?.rejectsHistory(page.history) == true ||
                         history != entry.reducer.history || page.history != null && history != null && page.history != history) {
                         entry.continuity.accept(Input.OlderFailed)
                     } else {
                         page.timelineEntries.forEach { entry.timelineEntries[it.id.raw] = it }
-                        entry.continuity.accept(Input.Older(page.items, page.hasMore))
+                        val result = acceptSyncLocked(entry, Input.Older(page.items, page.hasMore))
+                        applied = !result.rejected
                     }
                     publish(entry)
                 }
-                persist(entry)
+                if (applied) persist(entry)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 val missing = missingHistory(error) != null
+                var appliedMissing = false
                 entry.lock.withLock {
-                    if (missing && history == entry.reducer.history) {
-                        entry.continuity.accept(Input.Older(emptyList(), hasMore = false))
+                    if (missing && entry.clearGeneration.get() == clearGen && history == entry.reducer.history) {
+                        val result = acceptSyncLocked(entry, Input.Older(emptyList(), hasMore = false))
+                        appliedMissing = !result.rejected
                         publish(entry)
                     }
                     entry.state.update { it.copy(error = DataText.of(Key.ChatHistoryFailed)) }
                 }
-                if (missing) persist(entry)
+                if (appliedMissing) persist(entry)
             }
             finally { withContext(NonCancellable) { entry.lock.withLock {
                 entry.continuity.accept(Input.OlderFailed)
@@ -1150,7 +1157,7 @@ class HubChatRepository(
             val fold = entry.lock.withLock { entry.reducer.items.firstOrNull {
                 it.kind == "fold" && it.seq == fromSeq && it.fold?.throughSeq == toSeq
             } } ?: return@withLock emptyList()
-            val history = entry.lock.withLock { entry.reducer.history }
+            val (history, clearGen) = entry.lock.withLock { entry.reducer.history to entry.clearGeneration.get() }
             var actions = entry.lock.withLock { entry.continuity.accept(Input.OpenFold(fold.id))!!.requests }
             val work = mutableListOf<Item>()
             try {
@@ -1161,10 +1168,11 @@ class HubChatRepository(
                         if (page.more) page.items.lastOrNull()?.seq?.let { it >= action.fromSeq && it < action.throughSeq } == true
                         else work.isNotEmpty() || page.items.isNotEmpty())
                     actions = entry.lock.withLock {
+                        check(entry.clearGeneration.get() == clearGen)
                         check(history == entry.reducer.history)
                         check(page.history == null || history == null || page.history == history)
                         work += page.items
-                        entry.continuity.accept(Input.Range(page.items, page.more))!!.requests
+                        acceptSyncLocked(entry, Input.Range(page.items, page.more)).requests
                     }
                 }
                 entry.lock.withLock { publish(entry) }
@@ -1309,10 +1317,10 @@ class HubChatRepository(
                         }
                     } else entry.lock.withLock {
                         val cached = applyClearBoundaryToCache(key, loaded, clearBoundaries[key])
-                        entry.continuity.accept(Input.Restore(ContinuityAdapter.State(cached.items, cached.history, cached.covered, cached.hasMore)))
+                        acceptSyncLocked(entry, Input.Restore(ContinuityAdapter.State(cached.items, cached.history, cached.covered, cached.hasMore)))
                         recordSeenHistoryLocked(entry, loaded.history)
                         recordSeenHistoryLocked(entry, cached.history)
-                        entry.restoredFromCache = cached.items.isNotEmpty()
+                        entry.restoredFromCache = entry.reducer.items.isNotEmpty()
                         publish(entry, verified = false)
                     }
                 } catch (cancelled: CancellationException) { throw cancelled }
@@ -1457,6 +1465,47 @@ class HubChatRepository(
         }
     }
 
+    private fun recoverStateForClearBoundary(
+        before: ContinuityAdapter.State,
+        boundary: DirectionClearBoundary,
+    ): ContinuityAdapter.State =
+        if (!before.history.isNullOrBlank() && !boundary.rejectsHistory(before.history)) {
+            boundary.sanitize(before)
+        } else {
+            ContinuityAdapter.State(
+                items = emptyList(),
+                history = boundary.history,
+                covered = boundary.clearFloorSeq,
+                hasMore = false,
+                loadedOnce = true,
+            )
+        }
+
+    /** Holding [Entry.lock]: applies one synchronous continuity input and enforces the active clear boundary in memory. */
+    private suspend fun acceptSyncLocked(entry: Entry, input: Input): ContinuityAdapter.Applied {
+        val before = entry.reducer
+        val initialBoundary = clearBoundaries[entry.key]
+        val incomingHistory = inputHistory(input)?.takeIf(String::isNotBlank)
+        if (initialBoundary != null && initialBoundary.rejectsHistory(incomingHistory)) {
+            val recovered = recoverStateForClearBoundary(before, initialBoundary)
+            if (recovered != before) entry.continuity.accept(Input.Restore(recovered))
+            return ContinuityAdapter.Applied(entry.key.path, entry.reducer, rejected = true)
+        }
+        val result = entry.continuity.accept(input)!!
+        val currentBoundary = clearBoundaries[entry.key] ?: return result
+        if (currentBoundary.rejectsHistory(entry.reducer.history)) {
+            val recovered = recoverStateForClearBoundary(before, currentBoundary)
+            entry.continuity.accept(Input.Restore(recovered))
+            return ContinuityAdapter.Applied(entry.key.path, entry.reducer, rejected = true)
+        }
+        val sanitized = currentBoundary.sanitize(entry.reducer)
+        if (sanitized != entry.reducer) {
+            entry.continuity.accept(Input.Restore(sanitized))
+            return result.copy(state = entry.reducer)
+        }
+        return result
+    }
+
     private suspend fun pushSynchronous(
         entry: Entry,
         input: Input.Push,
@@ -1466,7 +1515,8 @@ class HubChatRepository(
         if (isStaleForClearBoundary(entry, input, expectedClearGeneration)) return@withLock emptyList()
         val previousHistory = entry.reducer.history
         recordSeenHistoryLocked(entry, previousHistory)
-        val result = entry.continuity.accept(input)!!
+        val result = acceptSyncLocked(entry, input)
+        if (result.rejected) return@withLock emptyList()
         recordSeenHistoryLocked(entry, result.state.history)
         advanceClearBoundary(entry.key, result.state.history)
         val isAuthoritativeBacklog = input.batch.backlog && !fallback
@@ -1664,16 +1714,28 @@ class HubChatRepository(
         else -> null
     }
 
+    private fun isPreClearInputForBoundary(boundary: DirectionClearBoundary, input: Input): Boolean = when (input) {
+        is Input.Push -> boundary.isPreClearForSameHistory(input.batch.history, input.batch.items, input.batch.toSeq)
+        is Input.Latest -> boundary.isPreClearForSameHistory(input.batch.history, input.batch.items, input.batch.toSeq)
+        is Input.After -> boundary.isPreClearForSameHistory(input.batch.history, input.batch.items, input.batch.toSeq)
+        is Input.Reload -> boundary.isPreClearForSameHistory(input.history, input.items, input.toSeq)
+        else -> false
+    }
+
     private fun isStaleForClearBoundary(
         entry: Entry,
         input: Input,
         expectedClearGeneration: Long? = null,
     ): Boolean {
+        val boundary = clearBoundaries[entry.key]
+        val clearChanged = expectedClearGeneration != null && entry.clearGeneration.get() != expectedClearGeneration
         val history = inputHistory(input)?.takeIf(String::isNotBlank)
         if (history != null) {
-            return clearBoundaries[entry.key]?.rejectsHistory(history) == true
+            if (boundary?.rejectsHistory(history) == true) return true
+            if (clearChanged && boundary != null && isPreClearInputForBoundary(boundary, input)) return true
+            return false
         }
-        return expectedClearGeneration != null && entry.clearGeneration.get() != expectedClearGeneration
+        return clearChanged
     }
 
     private suspend fun acceptAsync(
@@ -1866,38 +1928,52 @@ class HubChatRepository(
         }
         entry.requests.withLock {
             try {
-                val history = entry.lock.withLock { entry.reducer.history }
+                val (history, clearGen) = entry.lock.withLock {
+                    entry.reducer.history to entry.clearGeneration.get()
+                }
                 val page = transport.items(entry.key, listQuery(entry.key))
                 var shouldPersist = false
                 entry.lock.withLock {
                     if (clearBoundaries[entry.key]?.rejectsHistory(page.history) == true) return@withLock
-                    if (history != entry.reducer.history && page.history != entry.reducer.history) {
-                        dispatch(entry, listOf(Action.FetchLatest()))
-                        return@withLock
-                    }
-                    entry.tailBranches = page.tailBranches
-                    entry.tailBranchesHistory = page.history
-                    firstPageIn(entry)
                     if (page.fallback) {
+                        if (entry.clearGeneration.get() != clearGen) return@withLock
+                        if (history != entry.reducer.history && page.history != entry.reducer.history) {
+                            dispatch(entry, listOf(Action.FetchLatest()))
+                            return@withLock
+                        }
+                        entry.tailBranches = page.tailBranches
+                        entry.tailBranchesHistory = page.history
+                        firstPageIn(entry)
                         // Degraded fallback page merges display items via Input.Older so covered & loadedOnce never
                         // advance, hasMore stays true whenever history start is unproven, pageError stays intact,
                         // cache is never persisted, and bounded auto-retry continues within its 3-attempt budget.
                         val effectiveHasMore = entry.reducer.hasMore != false || page.hasMore
-                        entry.continuity.accept(Input.Older(page.items, hasMore = effectiveHasMore))
+                        val result = acceptSyncLocked(entry, Input.Older(page.items, hasMore = effectiveHasMore))
+                        if (result.rejected) return@withLock
                         entry.partial = true
-                        if (page.items.isNotEmpty()) entry.replacing = null
+                        if (entry.reducer.items.isNotEmpty()) entry.replacing = null
                         if (entry.pageErrorKind != ItemsErrorKind.Unavailable) {
                             scheduleAutoRetryLocked(entry)
                         }
                         publish(entry, verified = false)
                     } else {
+                        val replaceCache = initial && shouldReplaceRestoredCache(entry, page)
+                        val input: Input = if (initial && !replaceCache) Input.Latest(Batch(page.items, page.history,
+                            toSeq = page.toSeq, hasMore = page.hasMore, committedToSeq = page.committedToSeq))
+                        else Input.Reload(page.items, page.history, page.toSeq, page.hasMore,
+                            committedToSeq = page.committedToSeq)
+                        if (isStaleForClearBoundary(entry, input, clearGen)) return@withLock
+                        if (history != entry.reducer.history && page.history != entry.reducer.history) {
+                            dispatch(entry, listOf(Action.FetchLatest()))
+                            return@withLock
+                        }
+                        entry.tailBranches = page.tailBranches
+                        entry.tailBranchesHistory = page.history
+                        firstPageIn(entry)
                         val previousHistory = entry.reducer.history
                         recordSeenHistoryLocked(entry, previousHistory)
-                        val replaceCache = initial && shouldReplaceRestoredCache(entry, page)
-                        val result = if (initial && !replaceCache) entry.continuity.accept(Input.Latest(Batch(page.items, page.history,
-                            toSeq = page.toSeq, hasMore = page.hasMore, committedToSeq = page.committedToSeq)))!!
-                        else entry.continuity.accept(Input.Reload(page.items, page.history, page.toSeq, page.hasMore,
-                            committedToSeq = page.committedToSeq))!!
+                        val result = acceptSyncLocked(entry, input)
+                        if (result.rejected) return@withLock
                         recordSeenHistoryLocked(entry, result.state.history)
                         advanceClearBoundary(entry.key, result.state.history)
                         val overtaken = result.state.items.any { it.seq > result.state.covered }
@@ -2188,31 +2264,46 @@ class HubChatRepository(
                 while (actions.isNotEmpty()) {
                     actions = when (val action = actions.single()) {
                         is Action.FetchAfter -> {
-                            val history = entry.lock.withLock { entry.reducer.history }
+                            val (history, clearGen) = entry.lock.withLock {
+                                entry.reducer.history to entry.clearGeneration.get()
+                            }
                             val page = transport.items(entry.key, ItemsQuery(afterSeq = action.afterSeq))
                             entry.lock.withLock {
                                 if (clearBoundaries[entry.key]?.rejectsHistory(page.history) == true) return@withLock emptyList()
-                                if (history != entry.reducer.history && page.history != entry.reducer.history) {
-                                    return@withLock listOf(Action.FetchLatest())
-                                }
-                                if (page.tailBranches.isNotEmpty() || (page.history != null && page.history != entry.tailBranchesHistory)) {
-                                    entry.tailBranches = page.tailBranches
-                                    entry.tailBranchesHistory = page.history
-                                }
-                                firstPageIn(entry)
                                 if (page.fallback) {
+                                    if (entry.clearGeneration.get() != clearGen) return@withLock emptyList()
+                                    if (history != entry.reducer.history && page.history != entry.reducer.history) {
+                                        return@withLock listOf(Action.FetchLatest())
+                                    }
+                                    if (page.tailBranches.isNotEmpty() || (page.history != null && page.history != entry.tailBranchesHistory)) {
+                                        entry.tailBranches = page.tailBranches
+                                        entry.tailBranchesHistory = page.history
+                                    }
+                                    firstPageIn(entry)
                                     val effectiveHasMore = entry.reducer.hasMore != false || page.hasMore
-                                    entry.continuity.accept(Input.Older(page.items, hasMore = effectiveHasMore))
+                                    val result = acceptSyncLocked(entry, Input.Older(page.items, hasMore = effectiveHasMore))
+                                    if (result.rejected) return@withLock emptyList()
                                     entry.partial = true
-                                    if (page.items.isNotEmpty()) entry.replacing = null
+                                    if (entry.reducer.items.isNotEmpty()) entry.replacing = null
                                     if (entry.pageErrorKind != ItemsErrorKind.Unavailable) scheduleAutoRetryLocked(entry)
                                     publish(entry, verified = false)
                                     emptyList()
                                 } else {
+                                    val input = Input.After(Batch(page.items, page.history,
+                                        page.fromSeq, page.toSeq, moreAfter = page.moreAfter, committedToSeq = page.committedToSeq))
+                                    if (isStaleForClearBoundary(entry, input, clearGen)) return@withLock emptyList()
+                                    if (history != entry.reducer.history && page.history != entry.reducer.history) {
+                                        return@withLock listOf(Action.FetchLatest())
+                                    }
+                                    if (page.tailBranches.isNotEmpty() || (page.history != null && page.history != entry.tailBranchesHistory)) {
+                                        entry.tailBranches = page.tailBranches
+                                        entry.tailBranchesHistory = page.history
+                                    }
+                                    firstPageIn(entry)
                                     val previousHistory = entry.reducer.history
                                     recordSeenHistoryLocked(entry, previousHistory)
-                                    val result = entry.continuity.accept(Input.After(Batch(page.items, page.history,
-                                        page.fromSeq, page.toSeq, moreAfter = page.moreAfter, committedToSeq = page.committedToSeq)))!!
+                                    val result = acceptSyncLocked(entry, input)
+                                    if (result.rejected) return@withLock emptyList()
                                     recordSeenHistoryLocked(entry, result.state.history)
                                     advanceClearBoundary(entry.key, result.state.history)
                                     if (page.items.isNotEmpty()) entry.liveUpdatedAfterPage = true
@@ -2233,29 +2324,42 @@ class HubChatRepository(
                             }
                         }
                         is Action.FetchLatest -> {
-                            val history = entry.lock.withLock { entry.reducer.history }
+                            val (history, clearGen) = entry.lock.withLock {
+                                entry.reducer.history to entry.clearGeneration.get()
+                            }
                             val page = transport.items(entry.key, listQuery(entry.key))
                             entry.lock.withLock {
                                 if (clearBoundaries[entry.key]?.rejectsHistory(page.history) == true) return@withLock emptyList()
-                                if (history != entry.reducer.history && page.history != entry.reducer.history) {
-                                    return@withLock listOf(Action.FetchLatest())
-                                }
-                                entry.tailBranches = page.tailBranches
-                                entry.tailBranchesHistory = page.history
-                                firstPageIn(entry)
                                 if (page.fallback) {
+                                    if (entry.clearGeneration.get() != clearGen) return@withLock emptyList()
+                                    if (history != entry.reducer.history && page.history != entry.reducer.history) {
+                                        return@withLock listOf(Action.FetchLatest())
+                                    }
+                                    entry.tailBranches = page.tailBranches
+                                    entry.tailBranchesHistory = page.history
+                                    firstPageIn(entry)
                                     val effectiveHasMore = entry.reducer.hasMore != false || page.hasMore
-                                    entry.continuity.accept(Input.Older(page.items, hasMore = effectiveHasMore))
+                                    val result = acceptSyncLocked(entry, Input.Older(page.items, hasMore = effectiveHasMore))
+                                    if (result.rejected) return@withLock emptyList()
                                     entry.partial = true
-                                    if (page.items.isNotEmpty()) entry.replacing = null
+                                    if (entry.reducer.items.isNotEmpty()) entry.replacing = null
                                     if (entry.pageErrorKind != ItemsErrorKind.Unavailable) scheduleAutoRetryLocked(entry)
                                     publish(entry, verified = false)
                                     emptyList()
                                 } else {
+                                    val input = Input.Reload(page.items, page.history, page.toSeq,
+                                        page.hasMore, committedToSeq = page.committedToSeq)
+                                    if (isStaleForClearBoundary(entry, input, clearGen)) return@withLock emptyList()
+                                    if (history != entry.reducer.history && page.history != entry.reducer.history) {
+                                        return@withLock listOf(Action.FetchLatest())
+                                    }
+                                    entry.tailBranches = page.tailBranches
+                                    entry.tailBranchesHistory = page.history
+                                    firstPageIn(entry)
                                     val previousHistory = entry.reducer.history
                                     recordSeenHistoryLocked(entry, previousHistory)
-                                    val result = entry.continuity.accept(Input.Reload(page.items, page.history, page.toSeq,
-                                        page.hasMore, committedToSeq = page.committedToSeq))!!
+                                    val result = acceptSyncLocked(entry, input)
+                                    if (result.rejected) return@withLock emptyList()
                                     recordSeenHistoryLocked(entry, result.state.history)
                                     advanceClearBoundary(entry.key, result.state.history)
                                     val overtaken = result.state.items.any { it.seq > result.state.covered }

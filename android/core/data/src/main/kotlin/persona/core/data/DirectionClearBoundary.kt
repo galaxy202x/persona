@@ -1,5 +1,6 @@
 package persona.core.data
 
+import persona.core.contracts.Item
 import persona.core.contracts.api.DirectionClearResponse
 
 /**
@@ -16,6 +17,21 @@ internal data class DirectionClearBoundary(
 ) {
     fun rejectsHistory(incomingHistory: String?): Boolean =
         incomingHistory != null && incomingHistory != history && incomingHistory in retiredHistories
+
+    /**
+     * Returns true when a same-history payload carries no items or watermark beyond [clearFloorSeq],
+     * meaning a pre-clear request returning this payload has nothing post-clear to contribute.
+     */
+    fun isPreClearForSameHistory(
+        incomingHistory: String?,
+        items: List<Item>,
+        toSeq: Int?,
+    ): Boolean {
+        if (incomingHistory != history || clearFloorSeq <= 0) return false
+        if (items.any { it.seq > clearFloorSeq }) return false
+        val highSeq: Int = toSeq ?: items.maxOfOrNull { it.seq } ?: 0
+        return highSeq <= clearFloorSeq
+    }
 
     /**
      * Enforces the same-history clear-floor invariant: once [history] is bounded by [clearFloorSeq] > 0,
