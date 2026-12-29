@@ -68,13 +68,18 @@ struct InteractiveAssistantViewCard: View {
         return mode != .inline || model.root.model != nil || hasRichVisuals
     }
     private var htmlRenderingContext: AssistantHTMLRenderingContext {
-        AssistantHTMLRenderingContext(
+        let model = model
+        let app = app
+        let group = location.scope.group
+        let headless = self.headless
+        return AssistantHTMLRenderingContext(
             cardID: location.key,
             version: model.version,
             fallback: model.root.fallback,
             answered: model.record != nil || model.attempt != nil,
-            enabled: AssistantHTMLSafety.executionVerified && app.features(location.scope.group).contains("assistant_html_bridge"),
-            bridgeAvailable: model.registered && app.features(location.scope.group).contains("assistant_html_bridge"),
+            replyConsumed: model.record != nil,
+            enabled: AssistantHTMLSafety.executionVerified && app.features(group).contains("assistant_html_bridge"),
+            bridgeAvailable: model.registered && app.features(group).contains("assistant_html_bridge"),
             displayMode: model.root.displayMode,
             density: app.visualAnswersDensity,
             intelligentUIV1: app.intelligentUIV1Enabled,
@@ -84,8 +89,61 @@ struct InteractiveAssistantViewCard: View {
                 ExtensionOutcome.show(result, app: app, link: link)
                 if case .reply = request { return model.record != nil }
                 return result.url != nil
+            },
+            liveState: { [weak model, weak app] componentKey, itemLocation in
+                guard let model, let app else { return nil }
+                return Self.liveFullscreenState(
+                    model: model,
+                    bridgeFeatureEnabled: app.features(group).contains("assistant_html_bridge"),
+                    headless: headless,
+                    componentKey: componentKey,
+                    location: itemLocation
+                )
             }
         )
+    }
+
+    static func liveFullscreenState(
+        model: AssistantViewModel,
+        bridgeFeatureEnabled: Bool,
+        headless: Bool = false,
+        componentKey: String?,
+        location: ExtensionV14ItemLocation?
+    ) -> HTMLFullscreenItem.AssistantCard.LiveState? {
+        let baseView = (location.flatMap { $0.page.isEmpty ? nil : model.root.pages?[$0.page] }) ?? model.view
+        let targetView = headless && (location?.page.isEmpty ?? true) ? withoutLeadingStatus(baseView) : baseView
+        guard let html = resolveHTMLComponent(in: targetView, componentKey: componentKey, location: location) else {
+            return nil
+        }
+        return HTMLFullscreenItem.AssistantCard.LiveState(
+            title: html.title,
+            html: html.html,
+            version: model.version,
+            answered: model.record != nil || model.attempt != nil,
+            replyConsumed: model.record != nil,
+            bridgeEnabled: model.registered && bridgeFeatureEnabled && html.key?.isEmpty == false,
+            isStreaming: !model.complete
+        )
+    }
+
+    private static func resolveHTMLComponent(
+        in view: ExtensionView,
+        componentKey: String?,
+        location: ExtensionV14ItemLocation?
+    ) -> ExtensionHtmlComponent? {
+        if let componentKey, !componentKey.isEmpty {
+            for section in view.sections {
+                for item in section.items {
+                    if case .html(let html) = item, html.key == componentKey { return html }
+                }
+            }
+        }
+        guard let location,
+              location.sectionIndex >= 0, location.sectionIndex < view.sections.count else { return nil }
+        let items = view.sections[location.sectionIndex].items
+        guard location.itemIndex >= 0, location.itemIndex < items.count,
+              case .html(let html) = items[location.itemIndex] else { return nil }
+        return html
     }
     /// True when the card hosts a single seamless HTML component with no outer chrome (sub-page, reply record, or retry),
     /// allowing `AssistantHTMLCard` to own a single borderless surface without nested padding.

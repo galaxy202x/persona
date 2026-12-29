@@ -3,12 +3,19 @@ import SwiftUI
 /// Fullscreen HTML payload hosted above a chat's lazy list (`HTMLFullscreenPresenter`) so streaming rebuilds
 /// (`listBuild += 1`) and lazy row eviction cannot tear down an open reply page or assistant HTML card cover.
 struct HTMLFullscreenItem: Identifiable {
-    struct ReplyPage: Equatable {
-        var title: String
-        var html: String
-    }
+    struct ReplyPage: Equatable { var title: String; var html: String }
 
     struct AssistantCard {
+        struct LiveState: Equatable {
+            var title: String?
+            var html: String
+            var version: Int64
+            var answered: Bool
+            var replyConsumed: Bool
+            var bridgeEnabled: Bool
+            var isStreaming: Bool
+        }
+
         var title: String?
         var html: String
         var version: Int64
@@ -19,12 +26,21 @@ struct HTMLFullscreenItem: Identifiable {
         var onOpen: (URL) -> Void
         var onConfirmedRequest: ((HTMLCardRequest, Int64) async -> Bool)?
         var onCompleted: ((HTMLCardRequest, Bool) -> Void)? = nil
+        var replyConsumed: Bool = false
+        var liveState: (() -> LiveState?)? = nil
 
-        func hasSameContent(as other: Self) -> Bool {
-            title == other.title && html == other.html && version == other.version
-                && answered == other.answered && bridgeEnabled == other.bridgeEnabled
-                && isStreaming == other.isStreaming
+        var state: LiveState {
+            .init(title: title, html: html, version: version, answered: answered,
+                  replyConsumed: replyConsumed, bridgeEnabled: bridgeEnabled, isStreaming: isStreaming)
         }
+
+        mutating func apply(_ live: LiveState) {
+            title = live.title; html = live.html; version = live.version
+            answered = live.answered; replyConsumed = live.replyConsumed
+            bridgeEnabled = live.bridgeEnabled; isStreaming = live.isStreaming
+        }
+
+        func hasSameContent(as other: Self) -> Bool { state == other.state }
 
         func perform(_ request: HTMLCardRequest, version: Int64) async -> Bool {
             if let onConfirmedRequest { return await onConfirmedRequest(request, version) }
@@ -35,21 +51,13 @@ struct HTMLFullscreenItem: Identifiable {
         }
     }
 
-    enum Kind {
-        case replyPage(ReplyPage)
-        case assistantCard(AssistantCard)
-    }
+    enum Kind { case replyPage(ReplyPage); case assistantCard(AssistantCard) }
 
     let id: String
     var kind: Kind
 
-    static func replyPage(id: String, title: String, html: String) -> Self {
-        Self(id: id, kind: .replyPage(ReplyPage(title: title, html: html)))
-    }
-
-    static func assistantCard(id: String, payload: AssistantCard) -> Self {
-        Self(id: id, kind: .assistantCard(payload))
-    }
+    static func replyPage(id: String, title: String, html: String) -> Self { Self(id: id, kind: .replyPage(.init(title: title, html: html))) }
+    static func assistantCard(id: String, payload: AssistantCard) -> Self { Self(id: id, kind: .assistantCard(payload)) }
 
     func hasSameContent(as other: Self) -> Bool {
         guard id == other.id else { return false }
@@ -109,20 +117,35 @@ nonisolated struct HTMLFullscreenSessionState: Equatable, Sendable {
     private(set) var consumedIDs: Set<String> = []
 
     func open(_ item: HTMLFullscreenItem) {
-        if case .assistantCard(let card) = item.kind, card.answered { consumedIDs.insert(item.id) }
-        shown = item
+        var resolved = item
+        if case .assistantCard(var card) = resolved.kind {
+            if let live = card.liveState?() { card.apply(live) }
+            if card.replyConsumed { consumedIDs.insert(resolved.id) }
+            resolved.kind = .assistantCard(card)
+        }
+        shown = resolved
     }
 
     /// Updates an already-open card's live payload (e.g., streaming HTML or answered state) in place without dismissing.
-    func updateIfShowing(_ item: HTMLFullscreenItem) {
-        guard let current = shown, current.id == item.id, !current.hasSameContent(as: item) else { return }
+    func updateIfShowing(_ item: HTMLFullscreenItem, refreshCallbacks: Bool = false) {
+        guard let current = shown, current.id == item.id else { return }
+        let sameContent = current.hasSameContent(as: item)
+        guard !sameContent || refreshCallbacks else { return }
         if case (.assistantCard(let old), .assistantCard(let new)) = (current.kind, item.kind) {
-            if new.answered { consumedIDs.insert(item.id) }
-            if old.html != new.html || old.version != new.version || (new.answered && !old.answered) {
+            if new.replyConsumed { consumedIDs.insert(item.id) }
+            if !sameContent, old.html != new.html || old.version != new.version
+                || (new.answered && !old.answered) || (new.replyConsumed && !old.replyConsumed) {
                 session.dismissPending()
             }
         }
         shown = item
+    }
+
+    func syncLiveStateIfShowing() {
+        guard let current = shown, case .assistantCard(var card) = current.kind,
+              let live = card.liveState?(), live != card.state else { return }
+        card.apply(live)
+        updateIfShowing(.assistantCard(id: current.id, payload: card))
     }
 
     func close() { shown = nil }
@@ -131,28 +154,36 @@ nonisolated struct HTMLFullscreenSessionState: Equatable, Sendable {
     func reset() { shown = nil; consumedIDs.removeAll() }
     func isShowing(_ id: String) -> Bool { activeID == id }
     func hasConsumedReply(_ id: String) -> Bool { consumedIDs.contains(id) }
+    func markReplyConsumed(_ id: String) { consumedIDs.insert(id) }
     func handleUnavailable() { if shown != nil { session.markUnavailable() } }
     func retryUnavailable() { if shown != nil { session.retry() } }
     func declinePendingRequest() { session.decline() }
     func dismissPendingRequest() { session.dismissPending() }
 
     func receiveRequest(_ request: HTMLCardRequest) {
+        syncLiveStateIfShowing()
         guard let current = shown, case .assistantCard(let card) = current.kind else { return }
         session.receive(request, bridgeEnabled: card.bridgeEnabled,
-                        answered: card.answered || consumedIDs.contains(current.id), version: card.version)
+                        answered: card.answered || card.replyConsumed || consumedIDs.contains(current.id), version: card.version)
     }
 
     @discardableResult
     func confirmPendingRequest(_ request: HTMLCardRequest) async -> Bool {
+        syncLiveStateIfShowing()
         guard let current = shown, case .assistantCard(let card) = current.kind else { return false }
-        let alreadyAnswered = card.answered || consumedIDs.contains(current.id)
+        let alreadyAnswered = card.answered || card.replyConsumed || consumedIDs.contains(current.id)
         guard let expectedVersion = session.claimApproval(for: request, currentVersion: card.version, answered: alreadyAnswered) else {
             return false
         }
         let ok = await card.perform(request, version: expectedVersion)
         if case .reply = request, ok { consumedIDs.insert(current.id) }
-        if shown?.id == current.id { session.complete(request, success: ok) }
-        card.onCompleted?(request, ok)
+        if case .assistantCard(let latest)? = shown?.kind, shown?.id == current.id {
+            session.complete(request, success: ok)
+            latest.onCompleted?(request, ok)
+        } else {
+            card.onCompleted?(request, ok)
+        }
+        syncLiveStateIfShowing()
         return ok
     }
 }
@@ -207,17 +238,11 @@ private struct FullscreenUnavailableView: View {
     var body: some View {
         VStack(spacing: Theme.Space.m) {
             Text(String(localized: "This page couldn't be loaded."))
-                .font(Theme.Font.secondary)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button(action: onRetry) {
-                Label("Retry [Components b8784c]", systemImage: Theme.Icon.retry).lineLimit(1)
-            }
-            .themedButton()
-            .accessibilityIdentifier(retryID)
+                .font(Theme.Font.secondary).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Button(action: onRetry) { Label("Retry [Components b8784c]", systemImage: Theme.Icon.retry).lineLimit(1) }
+                .themedButton().accessibilityIdentifier(retryID)
         }
-        .padding(Theme.Space.l)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(Theme.Space.l).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -238,12 +263,9 @@ private struct ReplyPageFullscreenView: View {
                     FullscreenUnavailableView(retryID: "reply-page-retry") { presenter.retryUnavailable() }
                 } else {
                     SandboxedHTMLView(
-                        html: html,
-                        themeTokens: HTMLThemeTokens.current(for: scheme),
-                        displayMode: .fullscreen,
-                        standards: true,
-                        onRequest: { _ in },
-                        onUnavailable: { presenter.handleUnavailable() }
+                        html: html, themeTokens: HTMLThemeTokens.current(for: scheme),
+                        displayMode: .fullscreen, standards: true,
+                        onRequest: { _ in }, onUnavailable: { presenter.handleUnavailable() }
                     )
                     .id(WebViewIdentity(scheme: scheme, attempt: presenter.session.reloadAttempt))
                     .padding(.horizontal, Theme.Space.l)
@@ -252,8 +274,7 @@ private struct ReplyPageFullscreenView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(EditorialV35.card) // the page's own surface, to the edges
             .ignoresSafeArea(edges: .bottom)
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .toolbar { SheetClose(id: "reply-page-close") { onClose() } }
         }
     }
@@ -269,10 +290,8 @@ private struct AssistantCardFullscreenView: View {
     private struct WebViewIdentity: Hashable { var version: Int64; var attempt: Int }
 
     private var alertTitle: String {
-        switch presenter.session.actions.pending {
-        case .open: String(localized: "The Card Wants to Open a Link")
-        default: String(localized: "The Card Wants to Reply for You")
-        }
+        if case .open = presenter.session.actions.pending { return String(localized: "The Card Wants to Open a Link") }
+        return String(localized: "The Card Wants to Reply for You")
     }
 
     private func confirmTitle(_ r: HTMLCardRequest) -> String {
@@ -281,37 +300,34 @@ private struct AssistantCardFullscreenView: View {
     }
 
     var body: some View {
+        let live = card.liveState?()
+        let active = live ?? card.state
         NavigationStack {
             Group {
                 if presenter.session.unavailable {
                     FullscreenUnavailableView(retryID: "html-card-retry") { presenter.retryUnavailable() }
                 } else {
                     SandboxedHTMLView(
-                        html: card.html,
-                        themeTokens: HTMLThemeTokens.current(for: scheme),
-                        displayMode: .fullscreen,
-                        isStreaming: card.isStreaming,
+                        html: active.html, themeTokens: HTMLThemeTokens.current(for: scheme),
+                        displayMode: .fullscreen, isStreaming: active.isStreaming,
                         onRequest: { presenter.receiveRequest($0) },
                         onDisplayMode: { if $0.iosPresentationMode != .fullscreen { onClose() } },
                         onUnavailable: { presenter.handleUnavailable() }
                     )
-                    .id(WebViewIdentity(version: card.version, attempt: presenter.session.reloadAttempt))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea(edges: .bottom)
+                    .id(WebViewIdentity(version: active.version, attempt: presenter.session.reloadAttempt))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea(edges: .bottom)
                 }
             }
-            .navigationTitle(card.title ?? "")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(active.title ?? "").navigationBarTitleDisplayMode(.inline)
             .toolbar { SheetClose(id: "html-card-fullscreen-close") { onClose() } }
         }
         .accessibilityIdentifier("html-card-fullscreen")
+        .onChange(of: live, initial: true) { _, next in if next != nil { presenter.syncLiveStateIfShowing() } }
         .onDisappear { presenter.dismissPendingRequest() }
         // Alert dismissal writes its binding before running the selected action. Consent/cancellation
         // is owned by the explicit buttons (and cover lifecycle), never by that presentation write.
         .alert(alertTitle, isPresented: Binding(get: { presenter.session.actions.pending != nil }, set: { _ in }), presenting: presenter.session.actions.pending) { request in
-            Button(confirmTitle(request)) {
-                Task { _ = await presenter.confirmPendingRequest(request) }
-            }
+            Button(confirmTitle(request)) { Task { _ = await presenter.confirmPendingRequest(request) } }
             Button("Cancel", role: .cancel) { presenter.declinePendingRequest() }
         } message: { request in
             switch request {

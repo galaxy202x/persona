@@ -6,6 +6,7 @@ struct AssistantHTMLRenderingContext {
     var version: Int64
     var fallback: String?
     var answered: Bool
+    var replyConsumed: Bool = false
     var enabled: Bool
     var bridgeAvailable: Bool
     var displayMode: String? = nil
@@ -13,6 +14,7 @@ struct AssistantHTMLRenderingContext {
     var intelligentUIV1: Bool = false
     var isStreaming: Bool = false
     var onRequest: (HTMLCardRequest, String, Int64) async -> Bool
+    var liveState: ((String?, ExtensionV14ItemLocation?) -> HTMLFullscreenItem.AssistantCard.LiveState?)? = nil
 }
 
 extension EnvironmentValues {

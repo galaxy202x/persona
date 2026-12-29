@@ -209,6 +209,10 @@ struct AssistantHTMLCard: View {
     var onConfirmedRequest: ((HTMLCardRequest, Int64) async -> Bool)? = nil
     /// Stable identity for hoisted fullscreen presentation so streaming list rebuilds keep the card paired with its cover.
     var presentationID: String? = nil
+    /// Terminal reply consumption (`model.record != nil`), distinct from transient in-flight `answered` (`attempt != nil`).
+    var replyConsumed = false
+    /// Live state reader owned by the conversation store so an open fullscreen cover keeps syncing even if this lazy row is evicted.
+    var liveFullscreenState: (() -> HTMLFullscreenItem.AssistantCard.LiveState?)? = nil
 
     @Environment(\.scenePhase) private var phase
     @Environment(\.tabIsActive) private var tabActive
@@ -229,7 +233,7 @@ struct AssistantHTMLCard: View {
 
     private var fullscreenID: String { presentationID ?? "html-card:\(executionOwner.uuidString)" }
     private var activePresenter: HTMLFullscreenPresenter { fullscreenPresenter ?? localPresenter }
-    private var effectiveAnswered: Bool { answered || activePresenter.hasConsumedReply(fullscreenID) }
+    private var effectiveAnswered: Bool { answered || replyConsumed || activePresenter.hasConsumedReply(fullscreenID) }
     private var isFullscreen: Bool { activePresenter.isShowing(fullscreenID) }
     private var eligible: Bool {
         Self.isInlineEligible(
@@ -320,25 +324,21 @@ struct AssistantHTMLCard: View {
             if eligible { _ = HTMLExecutionBudget.shared.acquire(executionOwner) }
         }
         .onChange(of: executing) { _, executing in if !executing { actions.dismiss(); pendingVersion = nil } }
+        .onAppear { syncFullscreenIfOpen(refreshCallbacks: true) }
         .onDisappear {
             onScreen = false; running = false; actions.dismiss(); pendingVersion = nil
             HTMLExecutionBudget.shared.release(executionOwner)
         }
         .onChange(of: effectiveAnswered) { _, answered in
             if answered { actions.dismiss() }
-            syncFullscreenIfOpen()
         }
         .onChange(of: html) { _, _ in
             actions.dismiss(); pendingVersion = nil
-            syncFullscreenIfOpen()
         }
         .onChange(of: version) { _, _ in
             actions.dismiss(); pendingVersion = nil; measuredHeight = nil
-            syncFullscreenIfOpen()
         }
-        .onChange(of: isStreaming) { _, _ in syncFullscreenIfOpen() }
-        .onChange(of: title) { _, _ in syncFullscreenIfOpen() }
-        .onChange(of: bridgeEnabled) { _, _ in syncFullscreenIfOpen() }
+        .onChange(of: fullscreenSyncSnapshot) { _, _ in syncFullscreenIfOpen() }
         .htmlFullscreenFallback(localPresenter)
         // Alert dismissal writes its binding before running the selected action. Consent/cancellation
         // is owned by the explicit buttons (and card lifecycle), never by that presentation write.
@@ -526,22 +526,37 @@ struct AssistantHTMLCard: View {
         }
     }
 
+    private var fullscreenSyncSnapshot: HTMLFullscreenItem.AssistantCard.LiveState {
+        .init(
+            title: title,
+            html: html,
+            version: version,
+            answered: effectiveAnswered || actions.consumed,
+            replyConsumed: replyConsumed || actions.consumed,
+            bridgeEnabled: bridgeEnabled,
+            isStreaming: isStreaming
+        )
+    }
+
     private var fullscreenItem: HTMLFullscreenItem {
-        .assistantCard(
+        let snapshot = fullscreenSyncSnapshot
+        return .assistantCard(
             id: fullscreenID,
             payload: .init(
-                title: title,
-                html: html,
-                version: version,
-                answered: effectiveAnswered || actions.consumed,
-                bridgeEnabled: bridgeEnabled,
-                isStreaming: isStreaming,
+                title: snapshot.title,
+                html: snapshot.html,
+                version: snapshot.version,
+                answered: snapshot.answered,
+                bridgeEnabled: snapshot.bridgeEnabled,
+                isStreaming: snapshot.isStreaming,
                 onReply: onReply,
                 onOpen: onOpen,
                 onConfirmedRequest: onConfirmedRequest,
                 onCompleted: { request, success in
                     actions.complete(request, success: success)
-                }
+                },
+                replyConsumed: snapshot.replyConsumed,
+                liveState: liveFullscreenState
             )
         )
     }
@@ -555,9 +570,9 @@ struct AssistantHTMLCard: View {
         activePresenter.close(id: fullscreenID)
     }
 
-    private func syncFullscreenIfOpen() {
+    private func syncFullscreenIfOpen(refreshCallbacks: Bool = false) {
         guard isFullscreen else { return }
-        activePresenter.updateIfShowing(fullscreenItem)
+        activePresenter.updateIfShowing(fullscreenItem, refreshCallbacks: refreshCallbacks)
     }
 
     private var inlineWebView: some View {
@@ -631,7 +646,9 @@ struct AssistantHTMLCard: View {
 
     private func accept(_ r: HTMLCardRequest, version: Int64) async {
         if let onConfirmedRequest {
-            actions.complete(r, success: await onConfirmedRequest(r, version))
+            let ok = await onConfirmedRequest(r, version)
+            actions.complete(r, success: ok)
+            if case .reply = r, ok { activePresenter.markReplyConsumed(fullscreenID) }
             return
         }
         switch r {
@@ -639,7 +656,9 @@ struct AssistantHTMLCard: View {
             onOpen(url)
             actions.complete(r, success: true)
         case .reply(let text):
-            actions.complete(r, success: await onReply(text))
+            let ok = await onReply(text)
+            actions.complete(r, success: ok)
+            if ok { activePresenter.markReplyConsumed(fullscreenID) }
         }
     }
 }

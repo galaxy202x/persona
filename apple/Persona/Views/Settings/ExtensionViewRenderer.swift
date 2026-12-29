@@ -464,7 +464,11 @@ struct ExtensionItemRow: View {
                         cardID: context.cardID,
                         componentKey: html.key,
                         location: itemLocation
-                    ))
+                    ),
+                    replyConsumed: context.replyConsumed,
+                    liveFullscreenState: context.liveState.map { resolver in
+                        { resolver(html.key, itemLocation) }
+                    })
             }
         // UI version 6's tiles (`ExtensionTiles.swift`): on the page's background, as wide as the sections.
         case .grid(let g):

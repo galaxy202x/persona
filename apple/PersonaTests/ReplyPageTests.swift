@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import SwiftUI
 import Synchronization
 import Testing
 import UIKit
@@ -646,6 +648,313 @@ import PersonaWire
         // Switching conversations clears consumed-reply tracking via `reset()`.
         presenter.reset()
         #expect(!presenter.hasConsumedReply(cardID) && presenter.shown == nil)
+    }
+
+    @Test func fullscreenDelayedFailureAllowsRetryWhileConfirmedReplyStaysConsumed() async throws {
+        let store = AssistantViewsStore()
+        let scope = AssistantViewScope(group: "g", conversation: "c")
+        let view = ExtensionView(
+            title: "Decision",
+            sections: [ExtensionSection(items: [
+                .html(ExtensionHtmlComponent(key: "decision", html: "<p>v1</p>", title: "Decision"))
+            ])],
+            fallback: "Pick"
+        )
+
+        var attempts = 0
+        var firstSendEntered = false
+        var waitForFirstSendStart: CheckedContinuation<Void, Never>?
+        var releaseFirstSend: CheckedContinuation<Void, Never>?
+
+        let model = AssistantViewModel(
+            key: "card-retry",
+            scope: scope,
+            view: view,
+            version: 1,
+            complete: true,
+            registered: true,
+            store: store,
+            deps: .init(send: { sub in
+                attempts += 1
+                if attempts == 1 {
+                    firstSendEntered = true
+                    waitForFirstSendStart?.resume()
+                    waitForFirstSendStart = nil
+                    await withCheckedContinuation { releaseFirstSend = $0 }
+                    throw APIError(status: 400, message: "invalid reply")
+                }
+                return ExtensionViewAction(
+                    key: sub.key, action: sub.action, clientMsgId: sub.clientMsgID,
+                    status: "sent", kind: "html", version: sub.version, text: sub.htmlText
+                )
+            })
+        )
+
+        let presenter = HTMLFullscreenPresenter()
+        let cardID = "html-card:card-retry:decision"
+        var inlineActions = HTMLCardActions()
+
+        func makeCard(answered: Bool, replyConsumed: Bool) -> HTMLFullscreenItem {
+            .assistantCard(
+                id: cardID,
+                payload: .init(
+                    title: "Decision", html: "<p>v1</p>", version: 1, answered: answered,
+                    bridgeEnabled: true, isStreaming: false,
+                    onReply: { _ in false }, onOpen: { _ in },
+                    onConfirmedRequest: { req, ver in
+                        _ = await model.html(req, component: "decision", expectedVersion: ver)
+                        if case .reply = req { return model.record != nil }
+                        return false
+                    },
+                    onCompleted: { req, ok in inlineActions.complete(req, success: ok) },
+                    replyConsumed: replyConsumed,
+                    liveState: {
+                        InteractiveAssistantViewCard.liveFullscreenState(
+                            model: model, bridgeFeatureEnabled: true, componentKey: "decision", location: nil
+                        )
+                    }
+                )
+            )
+        }
+
+        presenter.open(makeCard(answered: false, replyConsumed: false))
+        let reply = HTMLCardRequest.reply("Choose B")
+        presenter.receiveRequest(reply)
+        #expect(presenter.session.actions.pending == reply && presenter.session.pendingVersion == 1)
+
+        // Start first submission and suspend while in-flight (`attempt != nil`, `record == nil`).
+        let confirmTask = Task { await presenter.confirmPendingRequest(reply) }
+        if !firstSendEntered {
+            await withCheckedContinuation { waitForFirstSendStart = $0 }
+        }
+        #expect(model.attempt != nil && model.record == nil)
+        let inFlight = try #require(InteractiveAssistantViewCard.liveFullscreenState(
+            model: model, bridgeFeatureEnabled: true, componentKey: "decision", location: nil
+        ))
+        #expect(inFlight.answered && !inFlight.replyConsumed)
+
+        // Syncing transient in-flight `answered == true` must NOT permanently poison `consumedIDs`.
+        presenter.updateIfShowing(makeCard(answered: true, replyConsumed: false))
+        #expect(!presenter.hasConsumedReply(cardID))
+        presenter.receiveRequest(.reply("Duplicate while in-flight"))
+        #expect(presenter.session.actions.pending == nil)
+
+        // Deterministic failure (HTTP 400) clears `attempt`, leaves `record == nil`, and restores retry.
+        releaseFirstSend?.resume()
+        releaseFirstSend = nil
+        let firstOK = await confirmTask.value
+        #expect(!firstOK && model.attempt == nil && model.record == nil)
+        #expect(!presenter.hasConsumedReply(cardID) && !inlineActions.consumed)
+        presenter.updateIfShowing(makeCard(answered: false, replyConsumed: false))
+
+        // Retry succeeds and permanently locks out repeat replies across close/reopen.
+        presenter.receiveRequest(reply)
+        #expect(presenter.session.actions.pending == reply && presenter.session.pendingVersion == 1)
+        let retryOK = await presenter.confirmPendingRequest(reply)
+        #expect(retryOK && attempts == 2 && model.record != nil)
+        #expect(presenter.hasConsumedReply(cardID) && inlineActions.consumed)
+
+        presenter.close(id: cardID)
+        presenter.open(makeCard(answered: false, replyConsumed: false))
+        presenter.receiveRequest(reply)
+        #expect(presenter.session.actions.pending == nil)
+
+        // Control: a confirmed record (`replyConsumed == true`) synced externally stays permanently consumed.
+        let externalID = "html-card:card-external:decision"
+        func externalCard(answered: Bool, replyConsumed: Bool) -> HTMLFullscreenItem {
+            .assistantCard(
+                id: externalID,
+                payload: .init(
+                    title: "External", html: "<p>ext</p>", version: 1, answered: answered,
+                    bridgeEnabled: true, isStreaming: false,
+                    onReply: { _ in true }, onOpen: { _ in }, onConfirmedRequest: nil,
+                    replyConsumed: replyConsumed
+                )
+            )
+        }
+        presenter.open(externalCard(answered: false, replyConsumed: false))
+        presenter.updateIfShowing(externalCard(answered: true, replyConsumed: true))
+        #expect(presenter.hasConsumedReply(externalID))
+        presenter.close(id: externalID)
+        presenter.open(externalCard(answered: false, replyConsumed: false))
+        presenter.receiveRequest(reply)
+        #expect(presenter.session.actions.pending == nil)
+    }
+
+    @MainActor @Observable final class FullscreenRebuildHarness {
+        var listBuild = 0
+        var html = "<p>v1</p>"
+        var version: Int64 = 1
+        var generation = "initial"
+    }
+
+    struct FullscreenRebuildHostView: View {
+        let harness: FullscreenRebuildHarness
+        let presenter: HTMLFullscreenPresenter
+        let cardID: String
+        var onConfirm: (String, HTMLCardRequest, Int64) -> Bool
+
+        var body: some View {
+            let generation = harness.generation
+            AssistantHTMLCard(
+                title: "Decision",
+                html: harness.html,
+                answered: false,
+                enabled: true,
+                autoRun: false,
+                onReply: { _ in false },
+                onOpen: { _ in },
+                version: harness.version,
+                bridgeEnabled: true,
+                isStreaming: false,
+                onConfirmedRequest: { req, ver in onConfirm(generation, req, ver) },
+                presentationID: cardID
+            )
+            .id(harness.listBuild)
+            .environment(\.htmlFullscreenPresenter, presenter)
+        }
+    }
+
+    @Test func fullscreenResyncsLatestVersionAfterListBuildRebuildAndEvictedStreaming() async throws {
+        // Part A: `listBuild` forced rebuild coinciding with `html`/`version` change resyncs on initial mount.
+        let presenter = HTMLFullscreenPresenter()
+        let cardID = "html-card:rebuild-1:decision"
+        let harness = FullscreenRebuildHarness()
+        var recorded: [(String, HTMLCardRequest, Int64)] = []
+
+        presenter.open(.assistantCard(
+            id: cardID,
+            payload: .init(
+                title: "Decision", html: "<p>v1</p>", version: 1, answered: false,
+                bridgeEnabled: true, isStreaming: false,
+                onReply: { _ in false }, onOpen: { _ in },
+                onConfirmedRequest: { req, ver in recorded.append(("stale", req, ver)); return true }
+            )
+        ))
+        let oldReply = HTMLCardRequest.reply("Old v1")
+        presenter.receiveRequest(oldReply)
+        #expect(presenter.session.actions.pending == oldReply && presenter.session.pendingVersion == 1)
+
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let window = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        window.rootViewController = UIHostingController(rootView: FullscreenRebuildHostView(
+            harness: harness, presenter: presenter, cardID: cardID
+        ) { gen, req, ver in
+            recorded.append((gen, req, ver))
+            return true
+        })
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+        window.layoutIfNeeded()
+        // Same-content initial mount keeps the live pending confirmation intact.
+        #expect(presenter.session.actions.pending == oldReply && presenter.session.pendingVersion == 1)
+
+        // Same-turn `.id(listBuild)` rebuild + version/html advance: new row has no prior state for `.onChange`.
+        harness.listBuild += 1
+        harness.html = "<p>v2</p>"
+        harness.version = 2
+        harness.generation = "rebuilt"
+
+        for _ in 0..<40 {
+            window.layoutIfNeeded()
+            if case .assistantCard(let shownCard)? = presenter.shown?.kind, shownCard.version == 2 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        if case .assistantCard(let shownCard)? = presenter.shown?.kind {
+            #expect(shownCard.html == "<p>v2</p>" && shownCard.version == 2)
+        } else {
+            Issue.record("expected rebuilt assistantCard payload in fullscreen presenter")
+        }
+        #expect(presenter.session.actions.pending == nil)
+
+        let rebuiltReply = HTMLCardRequest.reply("Confirm v2")
+        presenter.receiveRequest(rebuiltReply)
+        #expect(presenter.session.actions.pending == rebuiltReply && presenter.session.pendingVersion == 2)
+        #expect(await presenter.confirmPendingRequest(rebuiltReply))
+        #expect(recorded.count == 1 && recorded[0].0 == "rebuilt" && recorded[0].1 == rebuiltReply && recorded[0].2 == 2)
+
+        // Part B: Evicted lazy row + continued streaming in `AssistantViewModel` still syncs latest version.
+        let store = AssistantViewsStore()
+        let scope = AssistantViewScope(group: "g", conversation: "c-stream")
+        let v1 = ExtensionView(
+            title: "Live Chart",
+            sections: [ExtensionSection(items: [
+                .html(ExtensionHtmlComponent(key: "chart", html: "<p>stream-v1</p>", title: "Live Chart"))
+            ])],
+            fallback: "Chart"
+        )
+        let v2 = ExtensionView(
+            title: "Live Chart",
+            sections: [ExtensionSection(items: [
+                .html(ExtensionHtmlComponent(key: "chart", html: "<p>stream-v2</p>", title: "Live Chart"))
+            ])],
+            fallback: "Chart"
+        )
+        var submitted: [AssistantViewSubmission] = []
+        let model = AssistantViewModel(
+            key: "card-stream",
+            scope: scope,
+            view: v1,
+            version: 1,
+            complete: true,
+            registered: true,
+            store: store,
+            deps: .init(send: { sub in
+                submitted.append(sub)
+                return ExtensionViewAction(
+                    key: sub.key, action: sub.action, clientMsgId: sub.clientMsgID,
+                    status: "sent", kind: "html", version: sub.version, text: sub.htmlText
+                )
+            })
+        )
+
+        let streamPresenter = HTMLFullscreenPresenter()
+        let streamCardID = "html-card:card-stream:chart"
+        streamPresenter.open(.assistantCard(
+            id: streamCardID,
+            payload: .init(
+                title: "Live Chart", html: "<p>stream-v1</p>", version: 1, answered: false,
+                bridgeEnabled: true, isStreaming: false,
+                onReply: { _ in false }, onOpen: { _ in },
+                onConfirmedRequest: { req, ver in
+                    _ = await model.html(req, component: "chart", expectedVersion: ver)
+                    if case .reply = req { return model.record != nil }
+                    return false
+                },
+                liveState: {
+                    InteractiveAssistantViewCard.liveFullscreenState(
+                        model: model, bridgeFeatureEnabled: true, componentKey: "chart", location: nil
+                    )
+                }
+            )
+        ))
+
+        let staleReq = HTMLCardRequest.reply("Stale v1")
+        streamPresenter.receiveRequest(staleReq)
+        #expect(streamPresenter.session.pendingVersion == 1)
+
+        // Stream advances `model` to v2 while the inline row is evicted (no `updateIfShowing` from inline view).
+        model.update(v2, version: 2, complete: true)
+        model.registered = true
+
+        #expect(!(await streamPresenter.confirmPendingRequest(staleReq)))
+        #expect(submitted.isEmpty)
+        if case .assistantCard(let shownStream)? = streamPresenter.shown?.kind {
+            #expect(shownStream.html == "<p>stream-v2</p>" && shownStream.version == 2)
+        } else {
+            Issue.record("expected live-synced stream v2 payload")
+        }
+
+        let freshReq = HTMLCardRequest.reply("Confirm stream v2")
+        streamPresenter.receiveRequest(freshReq)
+        #expect(streamPresenter.session.pendingVersion == 2)
+        #expect(await streamPresenter.confirmPendingRequest(freshReq))
+        #expect(submitted.count == 1 && submitted[0].version == 2)
+        #expect(model.record != nil && streamPresenter.hasConsumedReply(streamCardID))
     }
 
     @Test func fullscreenHostAndAlertBindingContractsStayIntact() throws {
