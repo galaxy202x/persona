@@ -714,7 +714,9 @@ func (s *Service) startSupervisionRound(ctx context.Context, id string) {
 		s.logf("task %s: new supervision round: %v", id, err)
 		return
 	}
-	mutateProgress(ctx, s, id, func(cur *TaskProgress) (*TaskProgress, bool) { return nil, cur != nil })
+	if s.todos.setProgress(id, nil, false) {
+		s.todosChanged(ctx)
+	}
 	if wasParked {
 		s.dropPendingSignals(id, sigParkedDue)
 	}
@@ -1030,10 +1032,10 @@ func (s *Service) refreshTodoSupervision(ctx context.Context, id string) {
 }
 
 // noteProgress updates supervised task id's in-memory progress and notifies apps; false for non-supervised or legacy notices.
-func (b *todoBook) setProgress(id string, next *TaskProgress) bool {
+func (b *todoBook) setProgress(id string, next *TaskProgress, doneOnly bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if cur := b.todos[id]; cur != nil && cur.Supervision != nil && (next != nil || (cur.Supervision.Progress != nil && cur.Supervision.Progress.Kind == upReportDone)) {
+	if cur := b.todos[id]; cur != nil && cur.Supervision != nil && (next != nil || (cur.Supervision.Progress != nil && (!doneOnly || cur.Supervision.Progress.Kind == upReportDone))) {
 		v := cur.Supervision.clone()
 		v.Progress, cur.Supervision = next, v
 		return true
@@ -1041,14 +1043,14 @@ func (b *todoBook) setProgress(id string, next *TaskProgress) bool {
 	return false
 }
 func (s *Service) noteProgress(ctx context.Context, id string, p TaskProgress) bool {
-	ok := !isCodexRouteProgress(&p) && s.todos.setProgress(id, &p)
+	ok := !isCodexRouteProgress(&p) && s.todos.setProgress(id, &p, false)
 	if ok {
 		s.todosChanged(ctx)
 	}
 	return ok
 }
 func (s *Service) clearDoneProgress(ctx context.Context, id string) {
-	if s.todos.setProgress(id, nil) {
+	if s.todos.setProgress(id, nil, true) {
 		s.todosChanged(ctx)
 	}
 }
