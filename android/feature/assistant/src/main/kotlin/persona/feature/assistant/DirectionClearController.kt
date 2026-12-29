@@ -47,23 +47,17 @@ internal class DirectionClearController(
         scopeKey == capturedScope && activeSession == session
 
     fun bind(newScopeKey: String, newActive: SessionKey?) {
-        if (scopeKey != newScopeKey) {
-            val previousScope = scopeKey
-            attempts.keys.removeAll { it.scope == previousScope }
-            scopeKey = newScopeKey
-            activeSession = newActive
-            probeGeneration++
-            state = DirectionClearState()
-        } else if (activeSession != newActive) {
-            val pendingConfirm = state.confirmation
-            val previousSession = activeSession
-            if (pendingConfirm != null && previousSession != null) {
-                removeAttemptIfMatches(AttemptKey(scopeKey, previousSession), pendingConfirm.operationId)
-            }
-            activeSession = newActive
-            probeGeneration++
-            state = DirectionClearState()
+        if (scopeKey == newScopeKey && activeSession == newActive) return
+        val pendingConfirm = state.confirmation
+        val previousSession = activeSession
+        if (pendingConfirm != null && previousSession != null) {
+            val previousKey = AttemptKey(scopeKey, previousSession)
+            if (previousKey !in inFlight) removeAttemptIfMatches(previousKey, pendingConfirm.operationId)
         }
+        scopeKey = newScopeKey
+        activeSession = newActive
+        probeGeneration++
+        state = DirectionClearState()
     }
 
     suspend fun probe(session: SessionKey?, api: AssistantManagement?, eligible: Boolean) {

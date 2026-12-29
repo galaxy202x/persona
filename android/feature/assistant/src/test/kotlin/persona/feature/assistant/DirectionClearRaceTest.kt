@@ -64,17 +64,13 @@ class DirectionClearRaceTest {
         val appliedReceipts = mutableListOf<Pair<SessionKey, DirectionClearResponse>>()
         var refreshCalls = 0; var toastCalls = 0
         val clearAJob = launch {
-            controller.start(
-                sessionA, api, eligible = true,
-                onAccepted = { resp ->
-                    applyAcceptedDirectionClear(
-                        scopeOne, sessionA, resp, controller::isCurrent,
-                        applyReceipt = { target, accepted -> appliedReceipts += target to accepted },
-                        refresh = { _, _ -> refreshCalls++ }, showSuccess = { toastCalls++ },
-                    )
-                },
-                onRefresh = { refreshCalls++ },
-            )
+            controller.start(sessionA, api, eligible = true, onAccepted = { resp ->
+                applyAcceptedDirectionClear(
+                    scopeOne, sessionA, resp, controller::isCurrent,
+                    applyReceipt = { target, accepted -> appliedReceipts += target to accepted },
+                    refresh = { _, _ -> refreshCalls++ }, showSuccess = { toastCalls++ },
+                )
+            }, onRefresh = { refreshCalls++ })
         }
         runCurrent()
 
@@ -167,16 +163,12 @@ class DirectionClearRaceTest {
 
         var applied = 0; var toasts = 0
         val clearAJob = launch {
-            controller.start(
-                sessionA, api, eligible = true,
-                onAccepted = { resp ->
-                    applyAcceptedDirectionClear(
-                        scopeOne, sessionA, resp, controller::isCurrent,
-                        applyReceipt = { _, _ -> applied++ }, refresh = { _, _ -> refreshGate.await() }, showSuccess = { toasts++ },
-                    )
-                },
-                onRefresh = {},
-            )
+            controller.start(sessionA, api, eligible = true, onAccepted = { resp ->
+                applyAcceptedDirectionClear(
+                    scopeOne, sessionA, resp, controller::isCurrent,
+                    applyReceipt = { _, _ -> applied++ }, refresh = { _, _ -> refreshGate.await() }, showSuccess = { toasts++ },
+                )
+            }, onRefresh = {})
         }
         runCurrent(); assertEquals(1, applied)
 
@@ -237,13 +229,41 @@ class DirectionClearRaceTest {
         }
     }
 
+    @Test fun scopeSwitchDuringAcceptedLocalApplyFailurePreservesAttemptForRetry() = runTest {
+        val applyGate = CompletableDeferred<Unit>()
+        val sentRequests = mutableListOf<DirectionClearRequest>()
+        val receipt = acceptedResponse("op-scope-retry", epoch = 4L, history = "logical:seg-4", seq = 12)
+        val api = SuspendedManagement({ switchState(3L) }, { _, req -> sentRequests += req; DirectionClearResult.Accepted(receipt) })
+        val controller = newController(ArrayDeque(listOf("op-scope-retry", "op-unexpected")))
+        controller.bind(scopeOne, sessionA); controller.probe(sessionA, api, eligible = true)
+
+        var applyAttempts = 0; var applied = 0; var refreshes = 0; var toasts = 0
+        val onAccepted: suspend (DirectionClearResponse) -> Unit = { resp ->
+            applyAcceptedDirectionClear(
+                scopeOne, sessionA, resp, controller::isCurrent,
+                applyReceipt = { _, _ -> if (++applyAttempts == 1) { applyGate.await(); throw IllegalStateException("disk full") }; applied++ },
+                refresh = { _, _ -> refreshes++ }, showSuccess = { toasts++ },
+            )
+        }
+        val clearJob = launch { controller.start(sessionA, api, eligible = true, onAccepted = onAccepted, onRefresh = {}) }
+        runCurrent(); assertEquals(1, applyAttempts); assertEquals(0, applied)
+
+        controller.bind(scopeTwo, sessionB)
+        applyGate.complete(Unit); clearJob.join()
+        assertEquals(0, applied); assertEquals(0, refreshes); assertEquals(0, toasts)
+        assertEquals("op-scope-retry", controller.retainedAttempt(sessionA, scopeOne)?.operationId)
+
+        controller.bind(scopeOne, sessionA); controller.probe(sessionA, api, eligible = true)
+        controller.start(sessionA, api, eligible = true, onAccepted = onAccepted, onRefresh = {})
+        assertEquals(listOf("op-scope-retry", "op-scope-retry"), sentRequests.map { it.operationId })
+        assertEquals(1, applied); assertEquals(1, refreshes); assertEquals(1, toasts)
+        assertNull(controller.retainedAttempt(sessionA, scopeOne))
+    }
+
     private fun switchState(epoch: Long) = ConversationSwitchState(enabled = true, epoch = epoch, directionClear = true)
-
     private fun acceptedResponse(opId: String, epoch: Long, history: String, seq: Int) = DirectionClearResponse(
-        operationId = opId, epoch = epoch, phase = DirectionClearResponse.PHASE_ACCEPTED,
-        history = history, clearFloorAt = "2026-12-29T06:00:00Z", clearFloorSeq = seq,
+        opId, epoch, DirectionClearResponse.PHASE_ACCEPTED, history = history, clearFloorAt = "2026-12-29T06:00:00Z", clearFloorSeq = seq,
     )
-
     private fun newController(opIds: ArrayDeque<String>) = DirectionClearController(
         maxPolls = 3, pollDelayMillis = 0L, nowMillis = { 1_767_000_000_000L }, sleepMillis = {},
         newOperationId = { opIds.removeFirst() }, parseInstantMillis = ::parseDirectionClearInstantMillis,
