@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // #32808: an opened outermost summary's header stays at the top of the chat while its steps scroll, with Collapse.
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -189,7 +190,7 @@ it("marks stuck synchronously on attach when the mark is already above the scrol
 });
 
 it("pairs position: sticky with the opaque fill on [data-stuck] so a pinned-only header never overlaps transparently", () => {
-  const css = readFileSync(new URL("./work-head.css", import.meta.url), "utf8");
+  const css = readFileSync(resolve(import.meta.dirname, "./work-head.css"), "utf8");
   const pinRules = css.split("\n").filter((line) => line.includes("[data-pin]"));
   expect(pinRules.some((line) => line.includes("position: sticky"))).toBe(false);
   const stuckHeadRule = css.split("\n").find((line) => line.startsWith("[data-chat-scroll] [data-work-group][data-stuck] > :is(button, [data-work-head])"));
