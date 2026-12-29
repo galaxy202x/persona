@@ -622,6 +622,11 @@ internal fun AssistantManagement.inGroup(names: GroupNames): AssistantManagement
                     machineId = names.rawMachine(request.machineId),
                 ),
             )
+        override suspend fun clearDirection(session: SessionKey, request: DirectionClearRequest) =
+            source.clearDirection(
+                names.raw(session),
+                request.copy(machineId = names.rawMachine(request.machineId)),
+            )
         override suspend fun endConversation(session: SessionKey) = source.endConversation(names.raw(session))
         override suspend fun compactConversation(session: SessionKey) = source.compactConversation(names.raw(session))
         override suspend fun deliverQuietRelays(session: SessionKey) = source.deliverQuietRelays(names.raw(session))

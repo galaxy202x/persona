@@ -2260,9 +2260,10 @@ private fun ChatPageActiveFooter(
     val claudeCommands = session?.canTypeClaudeCommands == true
     if (renderStyle == ChatRenderStyle.Assistant && SlashCommand.mainSuggestions(
             composer.value.text,
-            clear = ctx.canSend && LocalMainChatClear.current != null,
+            clear = ctx.canSend && (LocalMainChatClear.current != null || LocalDirectionChatClear.current?.offered == true),
             permissions = SessionModes.offersPermissions(session),
             resources = ctx.res,
+            directionClear = LocalMainChatClear.current == null && LocalDirectionChatClear.current?.offered == true,
         ).isEmpty()) {
         ChatQueueStrip(
             session, chrome.actions, composer, actions.onNotice, { refreshQueueState(inputs.sessions, ctx.pageSession.refreshDetail) },

@@ -485,6 +485,60 @@ class HttpAssistantManagement private constructor(
             client = compactHttp,
         )
     }
+    override suspend fun clearDirection(session: SessionKey, request: DirectionClearRequest): DirectionClearResult {
+        require(
+            session.sessionId.isNotBlank() &&
+                request.machineId.isNotBlank() &&
+                request.operationId.isNotBlank() &&
+                request.expectedEpoch >= 1,
+        )
+        checkScope()
+        val url = base.newBuilder().apply {
+            listOf("api", "v1", "assistant", "conversations", session.sessionId, "clear").forEach(::addPathSegment)
+            pinnedManager?.let { setQueryParameter(ManagerQuery, it) }
+        }.build().withRequestManager()
+        val payload = buildJsonObject {
+            put("machine_id", request.machineId)
+            put("operation_id", request.operationId)
+            put("expected_epoch", request.expectedEpoch)
+            request.confirmationToken?.takeIf(String::isNotBlank)?.let { put("confirmation_token", it) }
+        }.toString().toRequestBody("application/json".toMediaType())
+        val call = Request.Builder().url(url).header("Authorization", "Bearer $token")
+            .apply { pinnedManager?.takeIf(String::isNotBlank)?.let { header(ManagerHeader, it) } }
+            .post(payload).build()
+        return compactHttp.newCall(call).awaitResponse().use { response ->
+            checkScope()
+            if (response.code !in setOf(200, 202, 409)) throw HubFailure.from(response)
+            val text = response.body?.string().orEmpty()
+            val decoded = try {
+                if (text.isBlank()) {
+                    DirectionClearResponse()
+                } else {
+                    val obj = JsonCodec.parseToJsonElement(text).jsonObject
+                    val parsed = JsonCodec.decodeFromJsonElement<DirectionClearResponse>(obj)
+                    if (response.code == 409 && parsed.message.isBlank()) {
+                        val fallback = (obj["error"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                        if (fallback.isNotEmpty()) parsed.copy(message = fallback) else parsed
+                    } else {
+                        parsed
+                    }
+                }
+            } catch (error: Exception) {
+                throw HubFailure(
+                    HubError.Protocol,
+                    "invalid direction clear response",
+                    status = response.code,
+                    cause = error,
+                    retryable = false,
+                )
+            }
+            when (response.code) {
+                200 -> DirectionClearResult.Accepted(decoded)
+                202 -> DirectionClearResult.Pending(decoded)
+                else -> DirectionClearResult.Refused(decoded)
+            }
+        }
+    }
     override suspend fun archiveConversation(session: SessionKey) {
         require(session.sessionId.isNotBlank())
         assistant("POST", "conversations", session.sessionId, "archive", body = buildJsonObject { })

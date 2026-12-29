@@ -107,11 +107,12 @@ fun LargeWindowComposer(
 
     val haptics = rememberHaptics()
     val mainClear = LocalMainChatClear.current?.takeIf { enabled }
+    val directionClear = LocalDirectionChatClear.current?.takeIf { enabled }
     val currentSubmit by rememberUpdatedState {
         if (!covered && dictate?.active != true) {
             // Hardware keyboard send bypasses SendButtonBody's haptics.tapped(onClick), so play the same Tap haptic here.
             haptics(Haptic.Tap)
-            dispatchComposerSend(state, extraContent, mainClear, onPermissions, onWorkflows, onSend)
+            dispatchComposerSend(state, extraContent, mainClear, onPermissions, onWorkflows, directionClear, onSend)
         }
     }
     val sendAction = remember { { currentSubmit() } }

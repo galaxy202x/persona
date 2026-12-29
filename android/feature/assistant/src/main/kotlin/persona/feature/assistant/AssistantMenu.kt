@@ -240,12 +240,14 @@ internal fun AssistantTitleMenu(
     shareEnabled: Boolean = true,
     onDeveloper: (() -> Unit)? = null,
     extraActions: List<JAction> = emptyList(),
+    directionClearOffered: Boolean = false,
+    directionClearCanStart: Boolean = false,
 ) {
     val resources = androidx.compose.ui.platform.LocalResources.current
     val shown = active?.let { key -> snapshot.conversations.firstOrNull { it.key == key } }
     val compacting = mainConversation.compacting
     val compaction = mainConversation.compaction
-    val clearBusy = mainConversation.clearBusy
+    val clearBusy = if (onMain) mainConversation.clearBusy else !directionClearCanStart
     val newMainBusy = mainConversation.newMainBusy
     val copyText = AssistantCopyText(shown, active, onMain, menuConfig, assistantMachine, machines)
     val interrupt = composerService.takeIf { !demo }
@@ -257,7 +259,7 @@ internal fun AssistantTitleMenu(
         compact = active != null && mainActions.compact,
         newMain = onMain && mainActions.newMain,
         working = interrupt != null && persona.core.domain.lines.isLiveStatus(shown?.status),
-        clear = onMain && mainActions.clear,
+        clear = (onMain && mainActions.clear) || (!onMain && directionClearOffered),
         knowledge = onKnowledge != null,
         delete = canDelete && shown != null && onDelete != null,
         sessionInfo = showSessionInfo,

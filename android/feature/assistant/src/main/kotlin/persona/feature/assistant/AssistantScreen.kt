@@ -475,6 +475,7 @@ private class AssistantPageContext(
     val faceState: PersonaState,
     val navigationActions: AssistantNavigationActions,
     val mainChatClear: persona.feature.chat.MainChatClear,
+    val directionClear: AssistantDirectionClearBinding,
     val mutations: AssistantConversationMutations,
     val needsRoom: NeedsRoom,
     val focusTarget: State<ChatComposerState>,
@@ -1055,6 +1056,14 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
         )
     }
     val healthConnected = inputs.hubOnline && inputs.connection in setOf(null, persona.core.contracts.api.ConnectionState.Online)
+    val directionClear = rememberDirectionClearBinding(
+        management = pageManagement, demo = inputs.demo, offline = managers.offline != null || !healthConnected,
+        onMain = active != null && active == snapshot.mainSession, active = active, shown = activeConversationRow,
+        snapshot = snapshot, hubFeatures = hubFeatures, managerRoster = managerRoster,
+        defaultManagerId = managerRoster?.defaultManagerId ?: managerChoice.defaultId,
+        currentManagerId = managerChoice.shown, scopeKey = "${managerChoice.hubId.orEmpty()}|${managerChoice.shown}",
+        repository = inputs.repository, resources = resources, feedback = feedback, toast = toast,
+    )
     val healthEntry = persona.feature.assistant.health.rememberHealthEntryWiring(
         demo = inputs.demo,
         connected = healthConnected,
@@ -1077,6 +1086,7 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
         mainConversation = mainConversation, conversationPreparation = conversationPreparation,
         groupController = if (pageManagement != null && !inputs.demo) groupController else null,
         faceState = faceState, navigationActions = navigationActions, mainChatClear = mainChatClear,
+        directionClear = directionClear,
         mutations = mutations, needsRoom = needsRoom, focusTarget = focusTarget, latestMain = latestMain,
         latestPreviewedSnapshot = latestPreviewedSnapshot, latestWords = latestWords,
         latestConversationTreeEnabled = latestConversationTreeEnabled, latestMainMessages = latestMainMessages,
@@ -1858,6 +1868,7 @@ private fun AssistantMainBodyContent(
                         persona.feature.chat.LocalNewMainChat provides
                             (if (ctx.onMain && ctx.mainActions.newMain) ({ ctx.mainConversation.newMainOpen = true }) else null),
                         persona.feature.chat.LocalMainChatClear provides (if (ctx.onMain && ctx.mainActions.clear) ctx.mainChatClear else null),
+                        persona.feature.chat.LocalDirectionChatClear provides (if (!ctx.onMain) ctx.directionClear.composerClear else null),
                         persona.feature.chat.LocalMainChatGuidance provides ctx.readinessPreparation.guidance,
                         persona.feature.chat.LocalMainChatBlocked provides (ctx.readinessPreparation.blocking != null),
                         persona.feature.chat.LocalComposerFocusAsk provides ctx.focusAsk,
@@ -1882,6 +1893,15 @@ private fun AssistantMainBodyContent(
                     CompactionStatusLine(
                         line,
                         onDismiss = { ctx.mainConversation.compaction = ctx.mainConversation.compaction.dismissed() },
+                        modifier = Modifier.align(Alignment.TopCenter)
+                            .then(if (hasTopBanner) Modifier else Modifier.padding(top = padding.calculateTopPadding())),
+                    )
+                }
+                if (!ctx.onMain && (ctx.directionClear.state.working || ctx.directionClear.state.notice != null)) {
+                    DirectionClearStatusLine(
+                        state = ctx.directionClear.state,
+                        onRetry = ctx.directionClear.onRetry,
+                        onDismiss = ctx.directionClear.onDismissNotice,
                         modifier = Modifier.align(Alignment.TopCenter)
                             .then(if (hasTopBanner) Modifier else Modifier.padding(top = padding.calculateTopPadding())),
                     )
@@ -2048,7 +2068,7 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
             onCopyId = { ctx.copyId(it) },
             onCopyDiagnostics = { ctx.copyDiagnostics(it) },
             onCompact = { ctx.compactConversation() },
-            onClear = { ctx.clearMain() },
+            onClear = if (ctx.onMain) ({ ctx.clearMain() }) else ctx.directionClear.onStart,
             onNotice = { ctx.say(it) },
             onConnectionDetails = openConnectionDetails,
             canDelete = canDeleteActive,
@@ -2060,6 +2080,8 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
             shareEnabled = shareEnabled,
             onDeveloper = { flags.developerMenu.value = true },
             extraActions = listOf(HeaderAction.NewChat, HeaderAction.Topics).filter(headerActions::inMore).map(headerActions.actions::getValue),
+            directionClearOffered = !ctx.onMain && ctx.directionClear.state.offered,
+            directionClearCanStart = ctx.directionClear.state.canStart,
         )
     }
     if (flags.developerMenu.value) {
@@ -2159,6 +2181,12 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext, headerActions
             inputs.navigator.navigate(ChatRoute(workerKey.machineId, workerKey.sessionId, ConversationKind.Agent))
         },
         onInfoDismiss = { view.info.value = null },
+    )
+    DirectionClearConfirmDialog(
+        confirmation = ctx.directionClear.state.confirmation,
+        working = ctx.directionClear.state.working,
+        onConfirm = ctx.directionClear.onConfirm,
+        onCancel = ctx.directionClear.onCancelConfirmation,
     )
     val openSwarmFilter = ctx.swarmBoardFilter.value
     val openSwarmApi = inputs.swarmBoard

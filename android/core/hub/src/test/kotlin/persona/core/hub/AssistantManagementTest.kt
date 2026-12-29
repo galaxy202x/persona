@@ -13,6 +13,10 @@ import persona.core.contracts.api.ConversationSwitchState
 import persona.core.contracts.api.ConversationTagFilters
 import persona.core.contracts.api.AssistantSkills
 import persona.core.contracts.api.DefaultRepositoryProviders
+import persona.core.contracts.api.DirectionClearRequest
+import persona.core.contracts.api.DirectionClearResponse
+import persona.core.contracts.api.DirectionClearResult
+import persona.core.contracts.api.DirectionClearTurn
 import persona.core.contracts.api.DirectionNotesConflictException
 import persona.core.contracts.api.GovernanceUnsupportedException
 import persona.core.contracts.api.MemoryEdit
@@ -663,6 +667,83 @@ class AssistantManagementTest {
             current = false
             assertTrue(runCatching { api.conversationSwitchState(session) }.exceptionOrNull() is CancellationException)
             assertTrue(runCatching { api.submitConversationSwitch(session, request) }.exceptionOrNull() is CancellationException)
+            assertEquals(5, server.requestCount)
+        }
+    }
+
+    @Test fun directionClearReadsSegmentsFlagSendsExactWireBodyAndMapsStatuses() = runBlocking {
+        MockWebServer().use { server ->
+            var current = true
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()) { current }
+                .forManager("work")
+            val session = SessionKey("mac/1", "dir/2")
+            server.enqueue(MockResponse().setBody("""{"enabled":true,"epoch":4,"direction_clear":true}"""))
+            assertEquals(
+                ConversationSwitchState(enabled = true, epoch = 4, directionClear = true),
+                api.conversationSwitchState(session),
+            )
+            server.takeRequest()
+
+            val initial = DirectionClearRequest("mac/1", "op-clear-1", 4L)
+            server.enqueue(
+                MockResponse().setResponseCode(409).setBody(
+                    """{"operation_id":"op-clear-1","epoch":4,"code":"segment_confirmation_required","message":"Turn working","confirmation_token":"tok-1","state":{"status":"working","turn_id":"turn-7","expires_at":"2026-12-29T06:01:00Z"}}""",
+                ),
+            )
+            val confirm = api.clearDirection(session, initial) as DirectionClearResult.Refused
+            assertEquals(DirectionClearResponse.CODE_CONFIRMATION_REQUIRED, confirm.response.code)
+            assertEquals("tok-1", confirm.response.confirmationToken)
+            assertEquals(
+                DirectionClearTurn("working", "turn-7", "2026-12-29T06:01:00Z"),
+                confirm.response.state,
+            )
+            val firstPost = server.takeRequest()
+            assertEquals("POST", firstPost.method)
+            assertEquals("/api/v1/assistant/conversations/dir%2F2/clear", firstPost.requestUrl?.encodedPath)
+            assertEquals("work", firstPost.requestUrl?.queryParameter(ManagerQuery))
+            assertEquals("work", firstPost.getHeader(ManagerHeader))
+            assertEquals(
+                buildJsonObject {
+                    put("machine_id", "mac/1")
+                    put("operation_id", "op-clear-1")
+                    put("expected_epoch", 4L)
+                },
+                JsonCodec.parseToJsonElement(firstPost.body.readUtf8()),
+            )
+
+            val withToken = initial.copy(confirmationToken = "tok-1")
+            server.enqueue(MockResponse().setResponseCode(202).setBody("""{"operation_id":"op-clear-1","epoch":4,"phase":"preparing"}"""))
+            val pending = api.clearDirection(session, withToken) as DirectionClearResult.Pending
+            assertEquals(DirectionClearResponse.PHASE_PREPARING, pending.response.phase)
+            assertEquals(
+                buildJsonObject {
+                    put("machine_id", "mac/1")
+                    put("operation_id", "op-clear-1")
+                    put("expected_epoch", 4L)
+                    put("confirmation_token", "tok-1")
+                },
+                JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()),
+            )
+
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """{"operation_id":"op-clear-1","epoch":5,"phase":"accepted","history":"logical:seg-5","clear_floor_at":"2026-12-29T06:02:00Z","clear_floor_seq":12}""",
+                ),
+            )
+            val accepted = api.clearDirection(session, withToken) as DirectionClearResult.Accepted
+            assertEquals(5L, accepted.response.epoch)
+            assertEquals("logical:seg-5", accepted.response.history)
+            assertEquals(12, accepted.response.clearFloorSeq)
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":"hub overloaded"}"""))
+            val failure = runCatching { api.clearDirection(session, initial) }.exceptionOrNull() as HubFailure
+            assertEquals(500, failure.status)
+            assertTrue(failure.retryable)
+            server.takeRequest()
+
+            current = false
+            assertTrue(runCatching { api.clearDirection(session, initial) }.exceptionOrNull() is CancellationException)
             assertEquals(5, server.requestCount)
         }
     }

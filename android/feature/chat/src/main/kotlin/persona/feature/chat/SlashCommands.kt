@@ -48,6 +48,10 @@ internal data class SlashCommand(val title: String, val word: String, val detail
         fun mainClearCommand(resources: Resources) =
             SlashCommand(resources.getString(R.string.chat_slash_clear_title), CLEAR, resources.getString(R.string.chat_slash_clear_main_detail), CLEAR)
 
+        /** A direction conversation clears its active segment in place while keeping earlier history. */
+        fun directionClearCommand(resources: Resources) =
+            SlashCommand(resources.getString(R.string.chat_slash_clear_title), CLEAR, resources.getString(R.string.chat_slash_clear_direction_detail), CLEAR)
+
         /** Claude Code's /model and /loop (web AGENT_COMMANDS): only in the "/" list, never sent from the "+" sheet. */
         const val MODEL = "/model"
         const val LOOP = "/loop"
@@ -97,11 +101,18 @@ internal data class SlashCommand(val title: String, val word: String, val detail
                 } == true
             }.orEmpty()
 
-        /** The main conversation has its own list (web mainCommands), never the Agent quick messages or terminal commands. */
-        fun mainSuggestions(draft: String, clear: Boolean, resources: Resources, permissions: Boolean = false): List<SlashCommand> {
+        /** The main or direction conversation has its own list (web mainCommands), never the Agent quick messages or terminal commands. */
+        fun mainSuggestions(
+            draft: String,
+            clear: Boolean,
+            resources: Resources,
+            permissions: Boolean = false,
+            directionClear: Boolean = false,
+        ): List<SlashCommand> {
             if (!draft.startsWith("/") || draft.any { it == ' ' || it == '\n' }) return emptyList()
             // /permissions where the conversation has a permission mode picker (the web offers it in Persona's too, #6513).
-            return listOfNotNull(permissionsCommand(resources).takeIf { permissions }, mainClearCommand(resources).takeIf { clear })
+            val clearRow = if (directionClear) directionClearCommand(resources) else mainClearCommand(resources)
+            return listOfNotNull(permissionsCommand(resources).takeIf { permissions }, clearRow.takeIf { clear })
                 .filter { it.word.startsWith(draft, ignoreCase = true) }
         }
 

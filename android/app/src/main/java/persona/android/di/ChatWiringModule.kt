@@ -78,7 +78,12 @@ object ChatWiringModule {
             val host = AssistantHostBindings(active.scope.path, active.assistantManagement, active.drafts,
                 active.coroutineScope, available, machines, conversations, active.mainSender, hello = active.connection.currentHello,
                 connection = active.connection, agentShares = active.agentShares, knowledge = session?.knowledge,
-                swarmBoard = active.swarmBoard, chatContent = { key, options ->
+                swarmBoard = active.swarmBoard, onRefreshConversation = { key ->
+                    val refreshChat = runCatching { session?.chats?.retryLatest(key) }
+                    if (refreshChat.exceptionOrNull() is CancellationException) throw refreshChat.exceptionOrNull()!!
+                    val refreshSessions = runCatching { session?.sessions?.refresh() }
+                    if (refreshSessions.exceptionOrNull() is CancellationException) throw refreshSessions.exceptionOrNull()!!
+                }, chatContent = { key, options ->
                 ChatDestination(ChatRoute(key.machineId, key.sessionId,
                     kind = if (options.assistant) ConversationKind.Assistant else ConversationKind.Agent), navigator,
                     renderStyle = if (options.assistant) ChatRenderStyle.Assistant else ChatRenderStyle.Agent,
@@ -219,6 +224,8 @@ private class RoutedAssistantManagement(
     override suspend fun conversationSwitchState(session: SessionKey) = api().conversationSwitchState(session)
     override suspend fun submitConversationSwitch(session: SessionKey, request: ConversationSwitchRequest) =
         api().submitConversationSwitch(session, request)
+    override suspend fun clearDirection(session: SessionKey, request: DirectionClearRequest) =
+        api().clearDirection(session, request)
     override suspend fun endConversation(session: SessionKey) = api().endConversation(session)
     override suspend fun compactConversation(session: SessionKey) = api().compactConversation(session)
     override suspend fun deliverQuietRelays(session: SessionKey) = api().deliverQuietRelays(session)

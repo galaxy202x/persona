@@ -93,6 +93,13 @@ interface AssistantManagement {
      */
     suspend fun submitConversationSwitch(session: SessionKey, request: ConversationSwitchRequest): Unit =
         throw UnsupportedOperationException("Conversation switch unavailable")
+    /**
+     * Requests a turn-scoped logical clear for a direction conversation (`POST /api/v1/assistant/conversations/{id}/clear`,
+     * feature `assistant_direction_clear`). Retrying after an uncertain failure or after confirmation reuses the same
+     * [request] (`operation_id` and `expected_epoch`) so the hub handles replays idempotently.
+     */
+    suspend fun clearDirection(session: SessionKey, request: DirectionClearRequest): DirectionClearResult =
+        throw UnsupportedOperationException("Direction clear unavailable")
     suspend fun endConversation(session: SessionKey)
     /**
      * Compacts an assistant conversation's context now (POST /api/v1/assistant/conversations/{id}/compact, hub feature
@@ -987,7 +994,78 @@ data class ConversationSwitchState(
     val enabled: Boolean = false,
     val epoch: Long = 0,
     @SerialName("supervision_required") val supervisionRequired: Boolean = false,
+    @SerialName("direction_clear") val directionClear: Boolean = false,
 )
+
+/**
+ * Turn-scoped direction clear request (`POST /api/v1/assistant/conversations/{id}/clear`,
+ * feature `assistant_direction_clear`). Keep [operationId] and [expectedEpoch] intact across retries and confirmation.
+ */
+@Serializable
+data class DirectionClearRequest(
+    @SerialName("machine_id") val machineId: String,
+    @SerialName("operation_id") val operationId: String,
+    @SerialName("expected_epoch") val expectedEpoch: Long,
+    @SerialName("confirmation_token") val confirmationToken: String? = null,
+)
+
+/** Current physical session turn reported by the node when refusing or asking confirmation for a direction clear. */
+@Serializable
+data class DirectionClearTurn(
+    val status: String = "",
+    @SerialName("turn_id") val turnId: String? = null,
+    @SerialName("expires_at") val expiresAt: String? = null,
+    val reason: String? = null,
+)
+
+/** Operation receipt (200/202) or structured refusal (409) returned by `POST /api/v1/assistant/conversations/{id}/clear`. */
+@Serializable
+data class DirectionClearResponse(
+    @SerialName("operation_id") val operationId: String = "",
+    val epoch: Long = 0,
+    val phase: String = "",
+    val code: String = "",
+    val message: String = "",
+    val state: DirectionClearTurn? = null,
+    @SerialName("confirmation_token") val confirmationToken: String? = null,
+    val history: String? = null,
+    @SerialName("clear_floor_at") val clearFloorAt: String? = null,
+    @SerialName("clear_floor_seq") val clearFloorSeq: Int? = null,
+    val launcher: String? = null,
+) {
+    companion object {
+        const val PHASE_PREPARING = "preparing"
+        const val PHASE_PREPARED = "prepared"
+        const val PHASE_ACTIVE = "active"
+        const val PHASE_ACCEPTED = "accepted"
+        const val PHASE_REJECTED = "rejected"
+        const val PHASE_IN_DOUBT = "in_doubt"
+
+        const val CODE_CONFIRMATION_REQUIRED = "segment_confirmation_required"
+        const val CODE_CONFIRMATION_EXPIRED = "segment_confirmation_expired"
+        const val CODE_TURN_CHANGED = "segment_turn_changed"
+        const val CODE_INTERACTION_PENDING = "segment_interaction_pending"
+        const val CODE_EPOCH_CHANGED = "segment_clear_epoch_changed"
+        const val CODE_UNSUPPORTED = "segment_clear_unsupported"
+        const val CODE_INELIGIBLE = "segment_clear_ineligible"
+        const val CODE_NOT_LOGGED_IN = "segment_clear_not_logged_in"
+        const val CODE_BUSY = "busy"
+
+        val IN_PROGRESS_PHASES: Set<String> = setOf(
+            PHASE_PREPARING,
+            PHASE_PREPARED,
+            PHASE_ACTIVE,
+            PHASE_IN_DOUBT,
+        )
+    }
+}
+
+/** HTTP status classification for `POST /api/v1/assistant/conversations/{id}/clear`. */
+sealed interface DirectionClearResult {
+    data class Accepted(val response: DirectionClearResponse) : DirectionClearResult
+    data class Pending(val response: DirectionClearResponse) : DirectionClearResult
+    data class Refused(val response: DirectionClearResponse) : DirectionClearResult
+}
 
 /**
  * Explicit logical-conversation switch request (`POST /api/v1/assistant/conversations/{id}/switch`,

@@ -47,6 +47,8 @@ data class AssistantHostBindings(
     val knowledge: persona.core.contracts.api.KnowledgeConnection? = null,
     /** Read-only Live Swarm Board API scoped to the selected hub group. */
     val swarmBoard: persona.core.contracts.api.SwarmBoardApi? = null,
+    /** Reloads the open conversation's transcript and session metadata after an in-place segment clear. */
+    val onRefreshConversation: (suspend (SessionKey) -> Unit)? = null,
 )
 
 val LocalAssistantHost = staticCompositionLocalOf<AssistantHostBindings?> { null }

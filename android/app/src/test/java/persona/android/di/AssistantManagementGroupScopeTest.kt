@@ -78,6 +78,19 @@ class AssistantManagementGroupScopeTest {
         override suspend fun submitConversationSwitch(session: SessionKey, request: ConversationSwitchRequest) {
             calls += "$manager switch ${session.machineId}/${session.sessionId} ${request.sourceMachineId}->${request.machineId} ${request.launcher}"
         }
+        override suspend fun clearDirection(session: SessionKey, request: DirectionClearRequest): DirectionClearResult {
+            calls += "$manager dirClear ${session.machineId}/${session.sessionId} ${request.machineId} ${request.operationId}"
+            return DirectionClearResult.Accepted(
+                DirectionClearResponse(
+                    operationId = request.operationId,
+                    epoch = request.expectedEpoch + 1,
+                    phase = DirectionClearResponse.PHASE_ACCEPTED,
+                    history = "logical:2",
+                    clearFloorAt = "2026-12-29T06:00:00Z",
+                    clearFloorSeq = 1,
+                ),
+            )
+        }
         override suspend fun capabilityUsage(window: CapabilityWindow, scene: CapabilityScene): CapabilityUsage {
             calls += "$manager capUsage ${window.wire} ${scene.wire}"
             return CapabilityUsage(window = window, scene = scene, loadingScene = scene)
@@ -193,13 +206,18 @@ class AssistantManagementGroupScopeTest {
             SessionKey("pro~g0a1b2c3d", "main"),
             ConversationSwitchRequest("op-1", 7, "pro~g0a1b2c3d", "pro~g0a1b2c3d", "agy"),
         )
+        work.clearDirection(
+            SessionKey("pro~g0a1b2c3d", "dir-1"),
+            DirectionClearRequest("pro~g0a1b2c3d", "op-clr", 7L),
+        )
         assertEquals(
-            listOf("work segments pro/main", "work switch pro/main pro->pro agy"),
+            listOf("work segments pro/main", "work switch pro/main pro->pro agy", "work dirClear pro/dir-1 pro op-clr"),
             calls,
         )
         val routed = Class.forName("persona.android.di.RoutedAssistantManagement")
         assertTrue(routed.declaredMethods.any { it.name == "conversationSwitchState" })
         assertTrue(routed.declaredMethods.any { it.name == "submitConversationSwitch" })
+        assertTrue(routed.declaredMethods.any { it.name == "clearDirection" })
     }
 
     // A conversation pin reaches the hub with the raw machine, through the group's translation (feature assistant_model_pick_pin).

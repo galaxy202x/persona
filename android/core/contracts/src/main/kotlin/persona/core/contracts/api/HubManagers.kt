@@ -287,8 +287,34 @@ data class HubManager(
     @SerialName("integrations_projection_v1") val integrationsProjectionV1: Boolean = false,
     /** Per-manager negotiated history timeline metadata and `fold_classes` support (`assistant_timeline_v1`). */
     @SerialName("assistant_timeline_v1") val assistantTimelineV1: Boolean? = null,
+    /** Per-manager direction clear capability (`assistant_direction_clear`); absent on older hubs or managers. */
+    @SerialName("assistant_direction_clear") val assistantDirectionClear: Boolean? = null,
 ) {
     val isInstalling: Boolean get() = !installing.isNullOrBlank()
+}
+
+/** Hub feature and manager capability for turn-scoped direction clear (`POST /api/v1/assistant/conversations/{id}/clear`). */
+const val AssistantDirectionClearFeature = "assistant_direction_clear"
+
+/**
+ * Whether the Manager that owns the target direction conversation supports `assistant_direction_clear`.
+ * `hello.features` only reflects the default manager, so a non-default manager must advertise support in its own
+ * roster entry rather than inheriting the default manager's flag; an explicit roster flag also requires the manager
+ * to be online.
+ */
+fun targetSupportsDirectionClear(
+    helloFeatures: Collection<String>,
+    targetManagerId: String?,
+    defaultManagerId: String = ManagerRoster.ASSISTANT_MANAGER,
+    roster: ManagerRoster? = null,
+): Boolean {
+    val defaultOwner = defaultManagerId.ifBlank { ManagerRoster.ASSISTANT_MANAGER }
+    val target = targetManagerId?.takeIf(String::isNotBlank) ?: defaultOwner
+    val manager = roster?.manager(target)
+    val declared = manager?.assistantDirectionClear
+    if (manager != null && declared != null) return manager.online && declared
+    if (target != defaultOwner) return false
+    return AssistantDirectionClearFeature in helloFeatures
 }
 
 /**
