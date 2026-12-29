@@ -79,8 +79,8 @@ class HubChatRepository(
         var subscribed = false
         var subscriptionReady = CompletableDeferred<Unit>()
         var seenHistory: String? = null
-        /** All non-blank histories observed for this entry; guarded by [lock]. */
-        val seenHistories = mutableSetOf<String>()
+        /** All non-blank histories observed for this entry in first-observation order; guarded by [lock]. */
+        val seenHistories = LinkedHashSet<String>()
         var references = 0
         /** Active `applyDirectionClear` calls pinning this entry against idle eviction; guarded by [entries]. */
         var clearPinCount = 0
@@ -794,12 +794,13 @@ class HubChatRepository(
                     val currentHistory = entry.reducer.history
                     recordSeenHistoryLocked(entry, currentHistory)
                     val previous = clearBoundaries[session]
-                    val next = DirectionClearBoundary.fromReceipt(
+                    val resolution = DirectionClearBoundary.resolveReceipt(
                         receipt = receipt,
                         previous = previous,
                         previousHistory = currentHistory,
                         seenHistories = entry.seenHistories,
                     ) ?: return@withLock null
+                    val next = resolution.boundary
                     val cleared = ContinuityAdapter.State(
                         items = emptyList(),
                         history = next.history,
@@ -809,6 +810,18 @@ class HubChatRepository(
                     )
                     val alreadyOnTarget = currentHistory == next.history &&
                         (!entry.continuity.asynchronous || entry.appliedContinuity.history == next.history)
+                    if (resolution.superseded) {
+                        clearBoundaries[session] = next
+                        if (alreadyOnTarget) publish(entry, verified = entry.state.value.verified)
+                        return@withLock DirectionClearPlan(
+                            boundary = next,
+                            startedOnTarget = alreadyOnTarget,
+                            clearedState = cleared,
+                            replayOnly = true,
+                            needsRefresh = !alreadyOnTarget,
+                            skipPersist = !alreadyOnTarget,
+                        )
+                    }
                     if (previous != null && previous.isSameAcceptedBoundary(next) && alreadyOnTarget) {
                         if (next != previous) clearBoundaries[session] = next
                         return@withLock DirectionClearPlan(next, startedOnTarget = true, clearedState = cleared, replayOnly = true)
@@ -835,10 +848,15 @@ class HubChatRepository(
                     }
                     DirectionClearPlan(next, onTarget, cleared)
                 } ?: return@withContext
+                if (plan.needsRefresh) {
+                    dispatch(entry, listOf(Action.FetchLatest()))
+                }
                 if (!plan.replayOnly && entry.continuity.asynchronous) {
                     applyDirectionClearAsyncBarrier(entry, session, plan.boundary, plan.startedOnTarget, plan.clearedState)
                 }
-                persistDirectionClear(entry, plan.boundary)
+                if (!plan.skipPersist) {
+                    persistDirectionClear(entry, plan.boundary)
+                }
             }
             currentCoroutineContext().ensureActive()
         } finally {
@@ -968,8 +986,11 @@ class HubChatRepository(
         entry.persistPending.set(false)
         val snapshot = entry.lock.withLock {
             if (trimUnobserved(entry)) publish(entry)
-            (clearBoundaries[entry.key] ?: boundary).sanitize(entry.reducer.cacheSnapshot())
-        }
+            val activeBoundary = clearBoundaries[entry.key] ?: boundary
+            val raw = entry.reducer.cacheSnapshot()
+            if (activeBoundary.rejectsHistory(raw.history)) return@withLock null
+            activeBoundary.sanitize(raw)
+        } ?: return@withLock
         cache.save(entry.key, snapshot)
     }
 
@@ -2531,7 +2552,9 @@ class HubChatRepository(
             // Every page, catch-up and push of a chat saves through here: one nobody observes stops growing.
             if (trimUnobserved(entry)) publish(entry)
             val raw = entry.reducer.cacheSnapshot()
-            clearBoundaries[entry.key]?.sanitize(raw) ?: raw
+            val activeBoundary = clearBoundaries[entry.key]
+            if (activeBoundary?.rejectsHistory(raw.history) == true) return@withLock null
+            activeBoundary?.sanitize(raw) ?: raw
         } ?: return@withLock
         try {
             cache.save(entry.key, snapshot)
@@ -2712,6 +2735,8 @@ class HubChatRepository(
         val startedOnTarget: Boolean,
         val clearedState: ContinuityAdapter.State,
         val replayOnly: Boolean = false,
+        val needsRefresh: Boolean = false,
+        val skipPersist: Boolean = false,
     )
 
     private sealed interface PushPlan {

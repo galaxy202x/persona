@@ -102,6 +102,11 @@ internal data class DirectionClearBoundary(
         )
     }
 
+    data class ReceiptResolution(
+        val boundary: DirectionClearBoundary,
+        val superseded: Boolean = false,
+    )
+
     companion object {
         private fun parseInstant(raw: String?): Instant? {
             val trimmed = raw?.trim()?.takeIf(String::isNotEmpty) ?: return null
@@ -124,12 +129,12 @@ internal data class DirectionClearBoundary(
             }
         }
 
-        fun fromReceipt(
+        fun resolveReceipt(
             receipt: DirectionClearResponse,
             previous: DirectionClearBoundary?,
             previousHistory: String? = null,
             seenHistories: Set<String> = emptySet(),
-        ): DirectionClearBoundary? {
+        ): ReceiptResolution? {
             val history = receipt.history?.takeIf(String::isNotBlank) ?: return null
             val floorSeq = receipt.clearFloorSeq?.takeIf { it >= 0 } ?: return null
             val floorAt = mergeFloorAt(receipt.clearFloorAt, previous)
@@ -142,24 +147,60 @@ internal data class DirectionClearBoundary(
                 }
                 if (previous.rejectsHistory(history)) return null
             }
+            val observed = seenHistories.filter(String::isNotBlank)
+            val targetIdx = observed.indexOf(history)
+            if (targetIdx >= 0 && targetIdx < observed.lastIndex) {
+                val latestObserved = observed.last()
+                val retired = buildSet {
+                    previous?.let { prev ->
+                        addAll(prev.retiredHistories)
+                        if (prev.history.isNotBlank() && prev.history != latestObserved) add(prev.history)
+                    }
+                    observed.subList(0, observed.lastIndex).forEach { seen ->
+                        if (seen != latestObserved) add(seen)
+                    }
+                    remove(latestObserved)
+                }
+                return ReceiptResolution(
+                    boundary = DirectionClearBoundary(
+                        epoch = epoch,
+                        history = latestObserved,
+                        clearFloorSeq = 0,
+                        clearFloorAt = floorAt,
+                        retiredHistories = retired,
+                    ),
+                    superseded = true,
+                )
+            }
             val retired = buildSet {
                 previous?.let { prev ->
                     addAll(prev.retiredHistories)
                     if (prev.history.isNotBlank() && prev.history != history) add(prev.history)
                 }
                 previousHistory?.takeIf { it.isNotBlank() && it != history }?.let(::add)
-                seenHistories.forEach { seen ->
-                    if (seen.isNotBlank() && seen != history) add(seen)
+                observed.forEach { seen ->
+                    if (seen != history) add(seen)
                 }
                 remove(history)
             }
-            return DirectionClearBoundary(
-                epoch = epoch,
-                history = history,
-                clearFloorSeq = floorSeq,
-                clearFloorAt = floorAt,
-                retiredHistories = retired,
+            return ReceiptResolution(
+                boundary = DirectionClearBoundary(
+                    epoch = epoch,
+                    history = history,
+                    clearFloorSeq = floorSeq,
+                    clearFloorAt = floorAt,
+                    retiredHistories = retired,
+                ),
+                superseded = false,
             )
         }
+
+        fun fromReceipt(
+            receipt: DirectionClearResponse,
+            previous: DirectionClearBoundary?,
+            previousHistory: String? = null,
+            seenHistories: Set<String> = emptySet(),
+        ): DirectionClearBoundary? =
+            resolveReceipt(receipt, previous, previousHistory, seenHistories)?.boundary
     }
 }
