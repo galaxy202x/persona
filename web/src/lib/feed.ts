@@ -351,6 +351,14 @@ export function field(it: FeedItem, key: string): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
+/** Display label for a message draft's sender and chat, deduplicating direct messages where both name the same peer. */
+export function draftSourceLabel(sender?: string, chat?: string): string {
+  const from = sender?.trim() ?? "";
+  const room = chat?.trim() ?? "";
+  if (from && room && from.toLowerCase() !== room.toLowerCase()) return `${from} · ${room}`;
+  return from || room;
+}
+
 /** `notice`: a line the hub wrote in the user's language (#4305), e.g. a routine running again once the computer and
  *  model are ready; undefined when it has no words. */
 export function feedNotice(it: FeedItem): string | undefined {

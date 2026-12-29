@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError } from "../../lib/api";
-import { cardDismissed, cardFiled, cardSent, draftHeaders, feedItemManager, field, later, useFeed, type FeedItem } from "../../lib/feed";
+import { cardDismissed, cardFiled, cardSent, draftHeaders, draftSourceLabel, feedItemManager, field, later, useFeed, type FeedItem } from "../../lib/feed";
 import { dismissMessage, draftPlaceholder, sendMessage, undoDismissMessage } from "../../lib/feed-actions";
 import { useInbox } from "../../lib/inbox";
 import { loadRoutedItem } from "../../lib/inbox-more";
@@ -28,13 +28,6 @@ export interface DraftTaskHelpers {
   progressOf: (lead: Session | undefined) => { text: string; for?: string } | null;
   TaskMark: ComponentType<{ status: TodoStatus }>;
   openTask: (id: string) => void;
-}
-
-function draftSourceLabel(sender?: string, chat?: string): string {
-  const from = sender?.trim() ?? "";
-  const room = chat?.trim() ?? "";
-  if (from && room && from !== room) return `${from} · ${room}`;
-  return from || room;
 }
 
 // Loaded only when a draft/history card is opened, not by the collapsed first-screen tray.
