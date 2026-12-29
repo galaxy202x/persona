@@ -1029,28 +1029,28 @@ func (s *Service) refreshTodoSupervision(ctx context.Context, id string) {
 	}
 }
 
-// noteProgress keeps p as supervised task id's progress (in memory, no ledger write: see Supervision.Progress) and
-// tells the apps; false when id is no supervised task or p is a legacy startup notice.
-func mutateProgress(ctx context.Context, s *Service, id string, fn func(*TaskProgress) (*TaskProgress, bool)) bool {
-	s.todos.mu.Lock()
-	var ok bool
-	if cur := s.todos.todos[id]; cur != nil && cur.Supervision != nil {
-		if next, changed := fn(cur.Supervision.Progress); changed {
-			v := cur.Supervision.clone()
-			v.Progress, cur.Supervision, ok = next, v, true
-		}
+// noteProgress updates supervised task id's in-memory progress and notifies apps; false for non-supervised or legacy notices.
+func (b *todoBook) setProgress(id string, next *TaskProgress) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if cur := b.todos[id]; cur != nil && cur.Supervision != nil && (next != nil || (cur.Supervision.Progress != nil && cur.Supervision.Progress.Kind == upReportDone)) {
+		v := cur.Supervision.clone()
+		v.Progress, cur.Supervision = next, v
+		return true
 	}
-	s.todos.mu.Unlock()
+	return false
+}
+func (s *Service) noteProgress(ctx context.Context, id string, p TaskProgress) bool {
+	ok := !isCodexRouteProgress(&p) && s.todos.setProgress(id, &p)
 	if ok {
 		s.todosChanged(ctx)
 	}
 	return ok
 }
-func (s *Service) noteProgress(ctx context.Context, id string, p TaskProgress) bool {
-	return !isCodexRouteProgress(&p) && mutateProgress(ctx, s, id, func(*TaskProgress) (*TaskProgress, bool) { return &p, true })
-}
 func (s *Service) clearDoneProgress(ctx context.Context, id string) {
-	mutateProgress(ctx, s, id, func(cur *TaskProgress) (*TaskProgress, bool) { return nil, cur != nil && cur.Kind == upReportDone })
+	if s.todos.setProgress(id, nil) {
+		s.todosChanged(ctx)
+	}
 }
 
 // ---- the snapshot ----
