@@ -54,6 +54,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -87,6 +88,7 @@ import persona.core.contracts.api.isPaneAddress
 import persona.core.domain.answer.AnswerAction
 import persona.core.domain.answer.AnswerDraft
 import persona.core.domain.answer.outboundPreviewSummary
+import persona.core.domain.answer.permissionSummary
 import persona.core.domain.tasks.SessionReviewPresentation
 import persona.spacepro.R
 import persona.spacepro.state.ScrollTailFingerprint
@@ -1119,18 +1121,42 @@ private fun ApprovalCard(
             }
         }
 
+        val permissionSummary = remember(interaction) {
+            if (interaction.kind == "permission") interaction.permissionSummary() else null
+        }
         val summaryText = when (interaction.kind) {
             "question", "screen" -> interaction.summary?.takeUnless {
                 interaction.secret == true || it == interaction.questions?.firstOrNull()?.question || it == interaction.dialog?.question
             }.orEmpty()
             "plan" -> interaction.summary?.takeUnless { it.trim() == interaction.toolName?.trim() }.orEmpty()
+            "permission" -> permissionSummary?.text?.shown.orEmpty()
             else -> interaction.summary ?: interaction.toolName.orEmpty()
         }
         if (summaryText.isNotBlank()) {
+            val baseBodyStyle = spatialBodyStyle()
             Text(
                 text = summaryText,
-                style = spatialBodyStyle(),
+                style = if (permissionSummary?.monospace == true) {
+                    baseBodyStyle.copy(fontFamily = FontFamily.Monospace)
+                } else {
+                    baseBodyStyle
+                },
                 color = PicoTheme.colorScheme.labelPrimary,
+                modifier = if (interaction.kind == "permission") {
+                    Modifier.testTag("spacepro-permission-summary")
+                } else {
+                    Modifier
+                },
+            )
+        }
+        val permissionDescription = permissionSummary?.description?.takeIf {
+            it.isNotBlank() && interaction.messagePreview == null
+        }
+        if (permissionDescription != null) {
+            Text(
+                text = permissionDescription,
+                style = spatialMetaStyle(),
+                color = PicoTheme.colorScheme.labelSecondary,
             )
         }
 

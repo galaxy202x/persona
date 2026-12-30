@@ -1,5 +1,10 @@
 package persona.core.domain.answer
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import persona.core.contracts.CoreText
 import persona.core.contracts.CoreText.Key
 import persona.core.contracts.Interaction
@@ -103,18 +108,42 @@ fun Interaction.degradeOutboundPreview(): Interaction {
     )
 }
 
+/**
+ * Preserves local preview-degradation state when a live event or snapshot refresh replaces the same
+ * interaction occurrence with `message_preview = null`. Without this, `@Transient degradedPreviewChannel`
+ * is lost on replacement and a degraded outward `gated_command` card would bypass fail-closed gating.
+ */
+fun Interaction.withPreservedOutboundDegradation(previous: Interaction?): Interaction {
+    if (previous == null || previous.id != id || previous.createdAt != createdAt) return this
+    if (messagePreview != null) return this
+    if (previous.messagePreview == null && previous.degradedPreviewChannel == null) return this
+    val channel = previous.messagePreview?.channel ?: previous.degradedPreviewChannel ?: ""
+    return copy(
+        degradedPreviewChannel = channel,
+        requiresReview = requiresReview || (previous.isOutboundCard && !hasNonBlankEditableText),
+    )
+}
+
 /** True when a canonical outgoing body exists (non-blank `message_preview.body` or non-blank `editable_text`). */
 val Interaction.hasCanonicalOutboundBody: Boolean
     get() = !messagePreview?.body.isNullOrBlank() || hasNonBlankEditableText
 
+private fun JsonElement?.hasReviewableToolInput(): Boolean = when (this) {
+    null, JsonNull -> false
+    is JsonObject -> isNotEmpty()
+    is JsonArray -> isNotEmpty()
+    is JsonPrimitive -> content.isNotBlank()
+}
+
 /**
  * True when an outward `gated_command` card intentionally carries no `message_preview` (for example multi-command or
  * non-chat `lark-cli` calls) and has reviewable command/summary content on the full conversation card. Cards carrying
- * a blank `message_preview` or a preview stripped by [degradeOutboundPreview] return false.
+ * a blank `message_preview`, a preview stripped by [degradeOutboundPreview] / [withPreservedOutboundDegradation], or
+ * an empty JSON `tool_input` (`{}`, `[]`, blank primitive, `JsonNull`) return false.
  */
 val Interaction.hasReviewableGatedCommandBody: Boolean
     get() = gatedCommand != null && messagePreview == null && degradedPreviewChannel == null &&
-        (!summary.isNullOrBlank() || toolInput != null)
+        (!summary.isNullOrBlank() || toolInput.hasReviewableToolInput())
 
 /** Derived wire preview state; `absent` when no canonical preview body exists. */
 val Interaction.outboundPreviewState: OutboundPreviewState

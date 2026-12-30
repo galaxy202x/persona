@@ -1,6 +1,8 @@
 package persona.core.domain.answer
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -572,6 +574,31 @@ class OutboundPreviewTest {
             summary = "   ",
             toolInput = null,
         )
+        val emptyObjectToolInput = summaryCard.copy(
+            id = "gated-empty-object",
+            summary = null,
+            toolInput = Json.parseToJsonElement("{}"),
+        )
+        val emptyArrayToolInput = summaryCard.copy(
+            id = "gated-empty-array",
+            summary = null,
+            toolInput = Json.parseToJsonElement("[]"),
+        )
+        val emptyStringToolInput = summaryCard.copy(
+            id = "gated-empty-string",
+            summary = null,
+            toolInput = JsonPrimitive(""),
+        )
+        val blankStringToolInput = summaryCard.copy(
+            id = "gated-blank-string",
+            summary = null,
+            toolInput = JsonPrimitive("   "),
+        )
+        val jsonNullToolInput = summaryCard.copy(
+            id = "gated-json-null",
+            summary = null,
+            toolInput = JsonNull,
+        )
 
         for (blockedCard in listOf(
             blankPreview,
@@ -579,6 +606,11 @@ class OutboundPreviewTest {
             degradedWithoutChannel,
             emptyCommandCard,
             blankSummaryCard,
+            emptyObjectToolInput,
+            emptyArrayToolInput,
+            emptyStringToolInput,
+            blankStringToolInput,
+            jsonNullToolInput,
         )) {
             assertFalse(
                 "hasReviewableGatedCommandBody must be false for ${blockedCard.id}",
@@ -591,5 +623,57 @@ class OutboundPreviewTest {
                 ).allowed,
             )
         }
+    }
+
+    @Test
+    fun withPreservedOutboundDegradationRetainsFailClosedAcrossRefreshes() {
+        val base = Interaction(
+            id = "gated-preserve",
+            machineId = "m1",
+            sessionId = "s1",
+            kind = "permission",
+            toolName = "Bash",
+            createdAt = "2026-12-30T04:00:00Z",
+            outwardWrite = true,
+            decisionClass = "outward",
+            gatedCommand = GatedCommandSummary(risk = "outward"),
+            summary = "lark-cli im messages create",
+            messagePreview = MessagePreview(body = "Original body", channel = "lark"),
+        )
+        val stripped = base.copy(messagePreview = null, requiresReview = false)
+
+        val preservedWithChannel = stripped.withPreservedOutboundDegradation(base)
+        assertEquals("lark", preservedWithChannel.degradedPreviewChannel)
+        assertTrue(preservedWithChannel.requiresReview)
+        assertFalse(preservedWithChannel.hasReviewableGatedCommandBody)
+        assertFalse(
+            AnswerBuilder.build(
+                preservedWithChannel, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation),
+            ).allowed,
+        )
+
+        // Repeated refresh against the already-degraded card must keep the degradation marker.
+        val preservedAgain = stripped.withPreservedOutboundDegradation(preservedWithChannel)
+        assertEquals("lark", preservedAgain.degradedPreviewChannel)
+        assertTrue(preservedAgain.requiresReview)
+        assertFalse(preservedAgain.hasReviewableGatedCommandBody)
+
+        // Channel-less preview still degrades with non-null marker ("") and fails closed.
+        val channelLessPrev = base.copy(messagePreview = MessagePreview(body = "Original body", channel = null))
+        val preservedWithoutChannel = stripped.withPreservedOutboundDegradation(channelLessPrev)
+        assertEquals("", preservedWithoutChannel.degradedPreviewChannel)
+        assertTrue(preservedWithoutChannel.requiresReview)
+        assertFalse(preservedWithoutChannel.hasReviewableGatedCommandBody)
+        assertFalse(
+            AnswerBuilder.build(
+                preservedWithoutChannel, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation),
+            ).allowed,
+        )
+
+        // A new occurrence (different createdAt) must not inherit degradation from an older occurrence.
+        val newOccurrence = stripped.copy(createdAt = "2026-12-30T04:01:00Z")
+        val preservedNew = newOccurrence.withPreservedOutboundDegradation(base)
+        assertNull(preservedNew.degradedPreviewChannel)
+        assertTrue(preservedNew.hasReviewableGatedCommandBody)
     }
 }

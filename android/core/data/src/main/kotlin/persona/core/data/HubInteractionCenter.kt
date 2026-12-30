@@ -3,6 +3,7 @@ package persona.core.data
 import persona.core.contracts.*
 import persona.core.contracts.api.*
 import persona.core.domain.answer.Delegated
+import persona.core.domain.answer.withPreservedOutboundDegradation
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.channels.BufferOverflow
@@ -87,8 +88,8 @@ class HubInteractionCenter(
                             // A live card may be raised again after a hub withdrawal. An older replay is rejected above,
                             // so accepting this event also lets a later snapshot keep the card the hub just raised.
                             ended.remove(incoming.id)
-                            change(incoming.id, incoming)
-                            if (announces && !incoming.isDisplayMirror) mutableArrivals.tryEmit(incoming)
+                            val merged = change(incoming.id, incoming)
+                            if (announces && !incoming.isDisplayMirror) mutableArrivals.tryEmit(merged ?: incoming)
                         }
                     }
                     is InteractionResolvedEvent -> {
@@ -131,18 +132,19 @@ class HubInteractionCenter(
                 val previous = mutablePending.value.associateBy { it.id }
                 merged.replaceAll { id, snapshot ->
                     val current = previous[id]
+                    val preserved = snapshot.withPreservedOutboundDegradation(current)
                     val update = deliveryRevisions[id]
-                    if (current != null && current.createdAt == snapshot.createdAt &&
-                        update?.receipt == true && update.at > before && snapshot.answerDelivery == update.previous &&
-                        (!update.interruptReceipt || snapshot.canInterruptAnswer == true)
+                    if (current != null && current.createdAt == preserved.createdAt &&
+                        update?.receipt == true && update.at > before && preserved.answerDelivery == update.previous &&
+                        (!update.interruptReceipt || preserved.canInterruptAnswer == true)
                     ) {
                         // A list already on its way can still carry the pre-answer or pre-interrupt value. It owns
                         // membership and any other delivery state it reports; only that older value yields to the receipt.
-                        if (update.interruptReceipt) snapshot.copy(canInterruptAnswer = false)
-                        else snapshot.copy(answerDelivery = current.answerDelivery)
+                        if (update.interruptReceipt) preserved.copy(canInterruptAnswer = false)
+                        else preserved.copy(answerDelivery = current.answerDelivery)
                     } else {
-                        noteDelivery(current, snapshot)
-                        snapshot
+                        noteDelivery(current, preserved)
+                        preserved
                     }
                 }
                 deliveryRevisions.keys.retainAll(merged.keys)
@@ -356,14 +358,17 @@ class HubInteractionCenter(
         if (current == null || !laterTime(current.createdAt, occurrence)) change(id, null)
     }
 
-    private suspend fun change(id: String, interaction: Interaction?) {
-        if (interaction == null) deliveryRevisions.remove(id)
-        else noteDelivery(mutablePending.value.firstOrNull { it.id == id }, interaction)
+    private suspend fun change(id: String, interaction: Interaction?): Interaction? {
+        val previous = mutablePending.value.firstOrNull { it.id == id }
+        val merged = interaction?.withPreservedOutboundDegradation(previous)
+        if (merged == null) deliveryRevisions.remove(id)
+        else noteDelivery(previous, merged)
         val changeRevision = ++revision
         // Only an in-flight snapshot read needs this journal; ordinary pending updates already hold the object.
-        if (refreshing.isLocked) changes.record(id, changeRevision, interaction)
-        mutablePending.update { list -> list.filterNot { it.id == id } + listOfNotNull(interaction) }
+        if (refreshing.isLocked) changes.record(id, changeRevision, merged)
+        mutablePending.update { list -> list.filterNot { it.id == id } + listOfNotNull(merged) }
         snapshots.save("interactions", mutablePending.value)
+        return merged
     }
 
     private fun noteDelivery(

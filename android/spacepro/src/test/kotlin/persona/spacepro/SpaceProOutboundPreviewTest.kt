@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -24,6 +25,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import persona.core.contracts.GatedCommandSummary
 import persona.core.contracts.Interaction
 import persona.core.contracts.MessagePreview
 import persona.core.contracts.MessagePreviewReply
@@ -278,5 +280,50 @@ class SpaceProOutboundPreviewTest {
         rule.onNodeWithTag("spacepro-permission-edit-toggle").assertExists().performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("spacepro-permission-edit-input").assertExists()
+    }
+
+    @Test
+    fun toolInputOnlyOutwardGatedCommandRendersCommandAndEnablesAllow() {
+        val command = "lark-cli im messages create --receive-id chat-example --text hello"
+        val card = Interaction(
+            id = "spatial-gated-tool-input",
+            machineId = "hub",
+            sessionId = "session",
+            kind = "permission",
+            toolName = "Bash",
+            outwardWrite = true,
+            decisionClass = "outward",
+            requiresReview = true,
+            gatedCommand = GatedCommandSummary(risk = "outward"),
+            summary = null,
+            toolInput = Json.parseToJsonElement("""{"command":"$command","description":"Send message"}"""),
+        )
+        assertTrue(spatialOutboundAllowGate(card, previewExpanded = false))
+        setApproval(card)
+        rule.waitForIdle()
+        rule.onNodeWithTag("spacepro-permission-summary").assertExists()
+            .assertTextContains(command, substring = true)
+        rule.onNodeWithTag("spacepro-permission-allow").assertIsEnabled()
+    }
+
+    @Test
+    fun emptyJsonToolInputOutwardGatedCommandFailsClosed() {
+        val card = Interaction(
+            id = "spatial-gated-empty-json",
+            machineId = "hub",
+            sessionId = "session",
+            kind = "permission",
+            toolName = "Bash",
+            outwardWrite = true,
+            decisionClass = "outward",
+            requiresReview = true,
+            gatedCommand = GatedCommandSummary(risk = "outward"),
+            summary = null,
+            toolInput = Json.parseToJsonElement("{}"),
+        )
+        assertFalse(spatialOutboundAllowGate(card, previewExpanded = true))
+        setApproval(card)
+        rule.waitForIdle()
+        rule.onNodeWithTag("spacepro-permission-allow").assertIsNotEnabled()
     }
 }
