@@ -104,4 +104,13 @@ describe("a message card", () => {
     expect(html).toContain("草稿中仍有未填写的「【预计今晚 / 几点前】」");
     expect(html).toMatch(/<button[^>]*disabled[^>]*>(?:(?!<\/button>).)*发送/);
   });
+
+  it("deduplicates identical sender and chat names on direct-message drafts", () => {
+    const dm = renderToStaticMarkup(<MessageDraft tasks={draftTasks} item={card({ source: "lark", sender: "  Alex  ", chat: "Alex" })} />);
+    expect(dm).toContain("Alex");
+    expect(dm).not.toContain("Alex · Alex");
+
+    const group = renderToStaticMarkup(<MessageDraft tasks={draftTasks} item={card({ source: "lark", sender: "Alex", chat: "Project Group" })} />);
+    expect(group).toContain("Alex · Project Group");
+  });
 });

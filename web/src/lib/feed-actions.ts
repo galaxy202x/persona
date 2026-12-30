@@ -295,16 +295,28 @@ function projectedConflictItem(err: ApiError, card: FeedItem): FeedItem | undefi
   return it as unknown as FeedItem;
 }
 
+function feedBeforeAt(at: string | undefined): string | undefined {
+  const parsed = at ? Date.parse(at) : Number.NaN;
+  return Number.isFinite(parsed) ? new Date(parsed - 1).toISOString() : undefined;
+}
+
+function isDraftSettled(card: FeedItem): boolean {
+  return Boolean(cardSent(card) || cardFiled(card) || cardDismissed(card));
+}
+
 /** Converge a terminal draft conflict into the feed store the same way an assistant_feed event does, so a card the
  *  hub already filed/sent/dismissed leaves Needs you instead of looping 409. A conflict that carries the projected
- *  card merges it directly; one without it (the reply route today, or older hubs) gets one bounded feed re-read. */
+ *  card merges it directly; one without it (the reply route today, or older hubs) gets one bounded feed re-read
+ *  routed to the card's manager from just before the card's timestamp, and surfaces the conflict if still unsettled. */
 async function reconcileConflict(card: FeedItem, conflict: ApiError, owner: string): Promise<void> {
   const item = projectedConflictItem(conflict, card);
   if (item) {
     applyDraftReceipt(card, currentCard(card).body, item, owner);
-  } else {
-    await loadFeed(card.conversation);
+    return;
   }
+  await loadFeed(card.conversation, { beforeAt: feedBeforeAt(card.at), manager: owner, waitForInFlight: true });
+  const latest = getFeedState().feeds[card.conversation]?.find((it) => it.id === card.id);
+  if (latest && !isDraftSettled(latest)) throw conflict;
 }
 
 /** Resolve only this draft on the hub. Send and dismiss share a synchronous admission guard. */

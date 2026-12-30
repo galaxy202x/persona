@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError } from "../../lib/api";
-import { cardDismissed, cardFiled, cardSent, draftHeaders, feedItemManager, field, later, useFeed, type FeedItem } from "../../lib/feed";
+import { cardDismissed, cardFiled, cardSent, draftHeaders, draftSourceLabel, feedItemManager, field, later, useFeed, type FeedItem } from "../../lib/feed";
 import { dismissMessage, draftPlaceholder, sendMessage, undoDismissMessage } from "../../lib/feed-actions";
 import { useInbox } from "../../lib/inbox";
 import { loadRoutedItem } from "../../lib/inbox-more";
@@ -153,7 +153,7 @@ export default function MessageDraft({ item, tasks }: { item: FeedItem; tasks: D
       <div className="flex flex-col gap-1.5">
         <CardHead
           word={sent ? t("assistant-task-actions.replied_as_you") : dismissed ? t("assistant-task-actions.dismiss_draft") : filed ? t("assistant-task-actions.filed_title") : t("assistant-task-actions.draft_waiting")}
-          name={[field(item, "sender"), field(item, "chat")].filter(Boolean).join(" · ")}
+          name={draftSourceLabel(field(item, "sender"), field(item, "chat"))}
           nameLine
           settled={resolved}
           right={sent ? <When at={sent.at} className="text-ink-3" /> : <Icon name={field(item, "source") === "mail" ? "mail" : "chat"} size={13} className="text-ink-3" />}

@@ -10,7 +10,7 @@ import { needsYouBySupervisor } from "../../../lib/assistant-entries-tray";
 import { buildRowSteps, partitionRunningDetails, sanitizeOneLine, type QueuedRunningTask } from "../../../lib/assistant-overview";
 import { type BackgroundWork } from "../../../lib/background-work";
 import { backgroundWorkLine } from "../../../lib/background-work-line";
-import { field, useFeed } from "../../../lib/feed";
+import { draftSourceLabel, field, useFeed } from "../../../lib/feed";
 import { clearFinishedBatch, unclearFinishedBatch } from "../../../lib/finished-cleared";
 import { sessionTitle } from "../../../lib/format";
 import { openAgent, openTask } from "../../../lib/handoff";
@@ -79,7 +79,7 @@ function foldedRow(item: NeedsYouItem, calmVerify = false): { title: string; lin
     const first = item.plan.tasks[0]?.title ?? t("assistant-tasks.plan_single");
     return { title: item.plan.tasks.length > 1 ? t("assistant-tasks.needs_more", { title: first, count: item.plan.tasks.length - 1 }) : first, kicker: t("assistant-tasks.plan_waiting") };
   }
-  if (item.kind === "message") return { title: [field(item.item, "sender"), field(item.item, "chat")].filter(Boolean).join(" · ") || t("assistant-tasks.task_fallback"), line: field(item.item, "text"), kicker: stateName("needs_you") };
+  if (item.kind === "message") return { title: draftSourceLabel(field(item.item, "sender"), field(item.item, "chat")) || t("assistant-tasks.task_fallback"), line: field(item.item, "text"), kicker: stateName("needs_you") };
   if (item.kind === "agent") return item.asks.length ? { title: waitingSessionTitle(item.session, item.asks[0]), line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) } : undefined;
   if (item.asks.length) return { title: item.todo.title, line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) };
   if (!item.approvalElsewhere && ownerDeliveryApproval(item.todo)) {

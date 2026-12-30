@@ -336,4 +336,39 @@ describe("tray row and fold shapes (#24596)", () => {
     expect(host.textContent).toContain("Prepare fixtures");
     expect(host.textContent).toContain("Run verification suite");
   });
+
+  it("deduplicates identical sender and chat names on folded message draft rows", async () => {
+    const dm: NeedsYouItem = {
+      kind: "message",
+      key: "message:dm-1",
+      item: {
+        id: "dm-1",
+        conversation: "main",
+        at,
+        kind: "message",
+        body: { source: "lark", sender: "  Alice  ", chat: "alice", text: "Ping" },
+      },
+    };
+    const group: NeedsYouItem = {
+      kind: "message",
+      key: "message:group-1",
+      item: {
+        id: "group-1",
+        conversation: "main",
+        at,
+        kind: "message",
+        body: { source: "lark", sender: "Alice", chat: "Project Group", text: "Update" },
+      },
+    };
+    await renderTray("needs", entriesWith({ needsYou: [dm, group] }), [dm, group]);
+
+    const dmRow = host.querySelector<HTMLButtonElement>('[data-needs-row="message:dm-1"]');
+    const groupRow = host.querySelector<HTMLButtonElement>('[data-needs-row="message:group-1"]');
+    expect(dmRow).not.toBeNull();
+    expect(groupRow).not.toBeNull();
+    expect(dmRow?.textContent).toContain("Alice");
+    expect(dmRow?.textContent).not.toContain("Alice · alice");
+    expect(dmRow?.textContent).not.toContain("Alice · Alice");
+    expect(groupRow?.textContent).toContain("Alice · Project Group");
+  });
 });
