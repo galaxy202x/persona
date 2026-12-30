@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -23,6 +24,7 @@ import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubConnection
+import persona.core.contracts.api.RequestManager
 import persona.core.contracts.api.TasksApi
 
 /** "Say to 'xx'" to a to-do that is gone (#4691): the message goes to Persona instead of a refused /route. */
@@ -32,6 +34,7 @@ class RouteTest {
         var routeFailure: Throwable? = null
         var routeResponse: CompletableDeferred<FeedItem>? = null
         val routed = mutableListOf<Triple<String, String, String>>()
+        val routedManagers = mutableListOf<String?>()
         override suspend fun todos() = list
         override suspend fun feed(conversation: String, since: String?) = FeedResponse(emptyList())
         override suspend fun startPlan(id: String, remember: Boolean): TaskPlan = error("unused")
@@ -40,6 +43,7 @@ class RouteTest {
         override suspend fun removeTask(todoId: String) = Unit
         override suspend fun route(conversation: String, todoId: String, text: String): FeedItem {
             routed += Triple(conversation, todoId, text)
+            routedManagers += currentCoroutineContext()[RequestManager]?.id
             routeFailure?.let { throw it }
             return routeResponse?.await()
                 ?: FeedItem("f1", conversation, "2026-11-06T10:00:00Z", "routed", "example:1", body = JsonObject(emptyMap()))
@@ -128,6 +132,47 @@ class RouteTest {
         assertEquals(mapOf("c2" to "t2"), store.routes.value)
         api.list = emptyList() // deleted on another device
         store.reloadTodos()
+        assertEquals(emptyMap<String, String>(), store.routes.value)
+    }
+
+    @Test fun crossOriginPlainRouteTargetsTodoOriginAndManagerAndClearsMainChip() = runBlocking {
+        val api = Api()
+        api.list = listOf(Todo(id = "t1", origin = "dir-1", manager = "m-work"))
+        val store = TasksStore(api, Connection(), CoroutineScope(Dispatchers.Unconfined))
+        store.reloadTodos()
+        store.setRoute("conv-main", "t1")
+
+        assertTrue(store.sendRouted("conv-main", "hi"))
+        assertEquals(listOf(Triple("dir-1", "t1", "hi")), api.routed)
+        assertEquals(listOf<String?>("m-work"), api.routedManagers)
+        assertFalse("conv-main" in store.routes.value)
+        assertEquals(emptyMap<String, String>(), store.routes.value)
+        assertEquals(listOf("f1"), store.feeds.value["dir-1"]?.map { it.id })
+        assertFalse("conv-main" in store.feeds.value)
+    }
+
+    @Test fun blankOrNullOriginFallsBackToCurrentConversation() = runBlocking {
+        val api = Api()
+        api.list = listOf(
+            Todo(id = "t-null", origin = null),
+            Todo(id = "t-blank", origin = "  "),
+        )
+        val store = TasksStore(api, Connection(), CoroutineScope(Dispatchers.Unconfined))
+        store.reloadTodos()
+
+        store.setRoute("conv-main", "t-null")
+        assertTrue(store.sendRouted("conv-main", "from-null"))
+        store.setRoute("conv-main", "t-blank")
+        assertTrue(store.sendRouted("conv-main", "from-blank"))
+
+        assertEquals(
+            listOf(
+                Triple("conv-main", "t-null", "from-null"),
+                Triple("conv-main", "t-blank", "from-blank"),
+            ),
+            api.routed,
+        )
+        assertEquals(listOf<String?>(null, null), api.routedManagers)
         assertEquals(emptyMap<String, String>(), store.routes.value)
     }
 }

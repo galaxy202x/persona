@@ -5,6 +5,7 @@ import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -36,6 +37,7 @@ import persona.core.contracts.api.AskAnswer
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubCodedFailure
 import persona.core.contracts.api.HubConnection
+import persona.core.contracts.api.RequestManager
 import persona.core.contracts.api.RoutedAnswerResult
 import persona.core.contracts.api.SocketHello
 import persona.core.contracts.api.TaskAnswerDelivery
@@ -1051,6 +1053,109 @@ class TodoAnswerDeliveryOutcomesTest {
         val afterHandoff = store.todos.value.single { it.id == "todo-handoff" }
         assertNull(afterHandoff.ask)
         assertTrue(("todo-handoff" to askedAt) in resolvedNotified)
+    }
+
+    @Test fun sendRoutedCrossOriginDecisionTargetsTodoOriginAndManagerAndClearsMainChip() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 16)
+        val hello = MutableStateFlow<SocketHello?>(SocketHello(1L, Hello(hubId = "hub", todoSendState = 1)))
+        val connection = object : HubConnection {
+            override val state = MutableStateFlow<ConnectionState>(ConnectionState.Online)
+            override val currentHello = hello
+            override val events = events
+            override fun reconnect() = Unit
+            override fun send(message: JsonObject) = true
+        }
+        val askedAt = "2026-12-10T09:00:00Z"
+        val crossTodo = Todo(
+            id = "todo-cross-1",
+            title = "Cross origin decide",
+            origin = "dir-1",
+            manager = "m-work",
+            ask = TodoAsk(outcome = "decide", verdict = "Proceed?", askedAt = askedAt),
+        )
+        val refusalTodo = Todo(
+            id = "todo-cross-refusal",
+            title = "Cross origin refusal",
+            origin = "dir-1",
+            manager = "m-work",
+            ask = TodoAsk(outcome = "decide", verdict = "Ship?", askedAt = askedAt),
+        )
+        val blankOriginTodo = Todo(
+            id = "todo-blank-origin",
+            title = "Blank origin decide",
+            origin = "  ",
+            ask = TodoAsk(outcome = "decide", verdict = "Confirm?", askedAt = askedAt),
+        )
+        val routedCalls = mutableListOf<Triple<String, String, String?>>()
+        val routedManagers = mutableListOf<String?>()
+        var failRefusal = false
+        val api = object : TasksApi {
+            override val features = MutableStateFlow(setOf("todo_asks"))
+            override suspend fun todos() = listOf(crossTodo, refusalTodo, blankOriginTodo)
+            override suspend fun feed(conversation: String, since: String?) = FeedResponse(emptyList())
+            override suspend fun routeWithDelivery(
+                conversation: String,
+                todoId: String,
+                text: String,
+                askedAt: String?,
+                operationId: String?,
+            ): RoutedAnswerResult {
+                routedCalls += Triple(conversation, todoId, askedAt)
+                routedManagers += currentCoroutineContext()[RequestManager]?.id
+                if (failRefusal) {
+                    throw CodedError("Input draft", 409, "input_draft", "none", recorded = true)
+                }
+                return RoutedAnswerResult(
+                    item = FeedItem("f-$todoId", conversation, "2026-12-10T09:00:02Z", "routed", todoId, body = JsonObject(emptyMap())),
+                    delivery = TaskAnswerDelivery.Pending,
+                    deliveryRef = "ref-$todoId",
+                )
+            }
+            override suspend fun route(conversation: String, todoId: String, text: String): FeedItem = error("should use routeWithDelivery")
+            override suspend fun startPlan(id: String, remember: Boolean): TaskPlan = error("unused")
+            override suspend fun dismissPlan(id: String): TaskPlan = error("unused")
+            override suspend fun retryTask(todoId: String): Todo = error("unused")
+            override suspend fun removeTask(todoId: String) = Unit
+            override suspend fun today(conversation: String): FeedItem = error("unused")
+            override suspend fun mainConversation(): String? = null
+            override suspend fun inboxReply(itemId: String, text: String, card: String?) = Unit
+        }
+        val store = TasksStore(api, connection, scope, clock = fixedClock)
+        store.reloadTodos()
+        scope.advanceUntilIdle()
+
+        // 1. Cross-origin decision route targets todo.origin with todo.manager and clears the UI conversation chip.
+        store.setRoute("conv-main", "todo-cross-1")
+        val sent = store.sendRouted("conv-main", "Go ahead")
+        scope.advanceUntilIdle()
+        assertTrue(sent)
+        assertEquals(Triple("dir-1", "todo-cross-1", askedAt), routedCalls.last())
+        assertEquals("m-work", routedManagers.last())
+        assertFalse("conv-main" in store.routes.value)
+        assertEquals(TodoAnswerDeliveryStatus.Pending, store.answerDeliveryFor("todo-cross-1", askedAt)?.status)
+
+        // 2. 409 recorded:true refusal still targets todo.origin with todo.manager and clears the UI conversation chip.
+        failRefusal = true
+        store.setRoute("conv-main", "todo-cross-refusal")
+        val refusalErr = runCatching { store.sendRouted("conv-main", "Retry ship") }.exceptionOrNull()
+        scope.advanceUntilIdle()
+        assertTrue(refusalErr is HubCodedFailure)
+        assertEquals(Triple("dir-1", "todo-cross-refusal", askedAt), routedCalls.last())
+        assertEquals("m-work", routedManagers.last())
+        assertFalse("conv-main" in store.routes.value)
+        assertEquals(TodoAnswerDeliveryStatus.RecordedRefused, store.answerDeliveryFor("todo-cross-refusal", askedAt)?.status)
+
+        // 3. Blank todo.origin falls back to the current UI conversation.
+        failRefusal = false
+        store.setRoute("conv-main", "todo-blank-origin")
+        val sentBlank = store.sendRouted("conv-main", "Use main")
+        scope.advanceUntilIdle()
+        assertTrue(sentBlank)
+        assertEquals(Triple("conv-main", "todo-blank-origin", askedAt), routedCalls.last())
+        assertNull(routedManagers.last())
+        assertFalse("conv-main" in store.routes.value)
     }
 
     private fun findOutcomesFixture(): File {

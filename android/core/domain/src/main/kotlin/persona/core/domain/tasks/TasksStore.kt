@@ -2522,12 +2522,13 @@ class TasksStore(
             setRoute(conversation, null)
             return false // the hub would refuse it (409): Persona gets it instead
         }
+        val targetConversation = todo.origin?.trim()?.takeIf(String::isNotEmpty) ?: conversation
         val askedAt = todo.ask?.takeIf { it.outcome == "decide" }?.askedAt?.trim()?.takeIf(String::isNotEmpty)
             ?: todo.blockedViewAsk()?.round?.trim()?.takeIf(String::isNotEmpty)
         if (askedAt != null) {
             try {
                 sendRoutedAnswer(
-                    conversation = conversation,
+                    conversation = targetConversation,
                     text = text,
                     todoId = todoId,
                     askedAt = askedAt,
@@ -2542,7 +2543,7 @@ class TasksStore(
             routes.update { current -> if (current[conversation] == todoId) current - conversation else current }
             return true
         }
-        val routed = api.route(conversation, todoId, text)
+        val routed = withManager(todo.manager) { api.route(targetConversation, todoId, text) }
         received(listOf(routed))
         routes.update { current -> if (current[conversation] == todoId) current - conversation else current }
         return true
