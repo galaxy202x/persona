@@ -92,6 +92,9 @@ internal fun eventMark(record: InboxRecord): EventMark? {
 
 internal fun firstLine(text: String): String = text.trim().lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 
+/** True when confirming [this] sends an outbound reply to the item's source rather than handing back to the processing conversation. */
+internal fun InboxSuggestion.isOutboundReply(): Boolean = kind == "reply" && !handback
+
 /** The suggestion card's title: what it suggests (a handback one needs the user's judgment, whatever its kind). */
 @StringRes
 internal fun suggestionKindLabel(suggestion: InboxSuggestion): Int = when {

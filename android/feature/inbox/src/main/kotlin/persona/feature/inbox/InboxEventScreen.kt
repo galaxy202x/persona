@@ -120,7 +120,12 @@ fun InboxEventScreen(
     var drafting by rememberSaveable(route.itemId) { mutableStateOf(false) }
     val mailAccess = LocalMailAccess.current
     val effectiveDone = record?.let { inboxRecordIsDone(it) } == true
-    val draftComposer = if (record != null && !effectiveDone && inboxSupportsDraftReply(record, mailAccess) && record.event.suggestion?.kind != "reply") {
+    val draftComposer = if (
+        record != null &&
+        !effectiveDone &&
+        inboxSupportsDraftReply(record, mailAccess) &&
+        (record.canDraft != null || record.event.suggestion?.isOutboundReply() != true)
+    ) {
         composers.get(ReplyTarget.Inbox(record.item.id), record.agent?.draft.orEmpty())
     } else null
     fun openHandOff(destination: HandOffDestination) {
@@ -292,8 +297,9 @@ fun InboxEventScreen(
                 }
             }
         }
-        // A suggested reply cannot be sent while the hub's mail module is off (#15995) or when can_reply is false (#19151).
-        val suggestion = record.event.suggestion?.takeUnless { it.kind == "reply" && !inboxOffersReply(record, mailAccess) }
+        // A suggested outbound reply cannot be sent while the hub's mail module is off (#15995) or when can_reply is false (#19151);
+        // handback suggestions return words to the processing conversation and stay actionable.
+        val suggestion = record.event.suggestion?.takeUnless { it.isOutboundReply() && !inboxOffersReply(record, mailAccess) }
         if (nowText != null) item("event-state") {
             EventStateLine(EventMark.Now(nowText, inboxNowStatus(nowKey), problem = nowKey == "failed",
                 key = nowKey), Modifier.padding(bottom = Tokens.Space.s), stateActions)
@@ -330,7 +336,7 @@ fun InboxEventScreen(
             val capturedRouteId = route.itemId
             SuggestionCard(repository, record.item.id, suggestion, Modifier.padding(bottom = Tokens.Space.s),
                 needsYou = record.item.needsYou,
-                eligibleForSenders = record.isEligibleForInboxSenders && suggestion.kind == "reply",
+                eligibleForSenders = record.isEligibleForInboxSenders && suggestion.isOutboundReply(),
                 onStale = { if (currentItemId == capturedRouteId) stale = it },
                 actionScope = scope,
                 onError = { if (currentItemId == capturedRouteId) setError(it) },

@@ -7,7 +7,9 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.longOrNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -90,6 +92,10 @@ class InboxEventsTest {
         assertEquals(SuggestionButtons(R.string.inbox_suggestion_confirm, true), suggestionButtons(s("reply", handback = true)))
         assertEquals(SuggestionButtons(R.string.inbox_suggestion_confirm, true), suggestionButtons(s("unknown")))
         assertEquals(R.string.inbox_suggestion_handback, suggestionKindLabel(s("agent", handback = true)))
+        assertTrue(s("reply", handback = false).isOutboundReply())
+        assertFalse(s("reply", handback = true).isOutboundReply())
+        assertFalse(s("agent", handback = false).isOutboundReply())
+        assertFalse(s("conclusion", handback = false).isOutboundReply())
         // Edit sends the text only when it was changed.
         assertNull(confirmText(s("reply"), " 示例 "))
         assertNull(confirmText(s("reply"), "  "))

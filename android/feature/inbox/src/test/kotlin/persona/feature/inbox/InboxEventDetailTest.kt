@@ -166,12 +166,17 @@ class InboxEventDetailTest {
         override val snapshot = MutableStateFlow(InboxSnapshot(records = listOf(initial)))
         val requests = mutableListOf<SuggestionRequest>()
         val handOffRequests = mutableListOf<InboxHandOffRequest>()
+        val senderRequests = mutableListOf<Pair<String, Long?>>()
         var onSuggestion: suspend (SuggestionRequest) -> SuggestionOutcome = { SuggestionOutcome.Done }
         override suspend fun actOnSuggestion(request: SuggestionRequest): SuggestionOutcome {
             requests += request
             return onSuggestion(request)
         }
         override suspend fun item(itemId: String): InboxRecord? = snapshot.value.records.inboxRecord(itemId)
+        override suspend fun inboxSenders(itemId: String, version: Long?, force: Boolean): OutboundSendersSnapshot? {
+            senderRequests += itemId to version
+            return null
+        }
         override suspend fun handOff(request: InboxHandOffRequest): SessionKey? {
             handOffRequests += request
             return SessionKey("hub", "main")
@@ -482,5 +487,95 @@ class InboxEventDetailTest {
         rule.onNodeWithText("The result is unconfirmed. Check in the session.", useUnmergedTree = true).assertDoesNotExist()
         rule.onNodeWithText("Undo").performClick()
         rule.waitForIdle()
+    }
+
+    private fun larkReplySuggestionRecord(
+        id: String,
+        text: String,
+        handback: Boolean,
+        canReply: Boolean?,
+        canDraft: Boolean?,
+    ): InboxRecord {
+        val event = InboxEventFields(
+            status = "action",
+            now = "confirm_reply",
+            handling = InboxHandling(state = "done"),
+            suggestion = InboxSuggestion(version = 1L, kind = "reply", text = text, handback = handback),
+        )
+        return InboxRecord(
+            InboxItem(id, kind = "group", title = "Lark event", sender = "Alex", preview = "Please check", status = "action"),
+            source = "lark",
+            feedId = "oc_chat",
+            sourceLabel = "Team chat",
+            event = event,
+            canReply = canReply,
+            canDraft = canDraft,
+        )
+    }
+
+    @Test fun handbackReplyWithCanReplyFalseKeepsSuggestionCardAndSkipsSenders() {
+        val item = larkReplySuggestionRecord(
+            id = "handback-no-reply",
+            text = "Return these words to the session",
+            handback = true,
+            canReply = false,
+            canDraft = false,
+        )
+        assertTrue(item.isEligibleForInboxSenders)
+        val repo = SuggestionRepo(item)
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                Box { InboxEventScreen(repo, InboxEventRoute(item.item.id), navigator) }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("Return these words to the session", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("Confirm").assertExists()
+        rule.onNodeWithText("Edit").assertExists()
+        rule.onNodeWithText("Reject").assertExists()
+        rule.onAllNodesWithText("Draft reply").assertCountEquals(0)
+        assertTrue(repo.senderRequests.isEmpty())
+    }
+
+    @Test fun handbackReplyWithCanDraftTrueAllowsDraftReplyWithoutSenders() {
+        val item = larkReplySuggestionRecord(
+            id = "handback-can-draft",
+            text = "Confirm handback wording",
+            handback = true,
+            canReply = true,
+            canDraft = true,
+        )
+        assertTrue(item.isEligibleForInboxSenders)
+        val repo = SuggestionRepo(item)
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                Box { InboxEventScreen(repo, InboxEventRoute(item.item.id), navigator) }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("Confirm handback wording", useUnmergedTree = true).assertExists()
+        rule.onNodeWithText("Draft reply").assertExists()
+        assertTrue(repo.senderRequests.isEmpty())
+    }
+
+    @Test fun outboundReplyWithCanReplyFalseHidesSuggestionCard() {
+        val item = larkReplySuggestionRecord(
+            id = "outbound-no-reply",
+            text = "Send externally",
+            handback = false,
+            canReply = false,
+            canDraft = false,
+        )
+        val repo = SuggestionRepo(item)
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                Box { InboxEventScreen(repo, InboxEventRoute(item.item.id), navigator) }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("Send externally", useUnmergedTree = true).assertDoesNotExist()
+        rule.onAllNodesWithText("Send").assertCountEquals(0)
+        rule.onAllNodesWithText("Draft reply").assertCountEquals(0)
+        assertTrue(repo.senderRequests.isEmpty())
     }
 }
