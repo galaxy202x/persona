@@ -255,7 +255,8 @@ export async function sendMessage(card: FeedItem, text: string, selectedSender?:
     if (!conflict) throw err;
     // The task draft was dismissed or the Inbox item was filed/done elsewhere: converge silently instead of a
     // send-failed toast and a retry loop. The reply route sends no projected item, so this re-reads the feed.
-    if (alive()) await reconcileConflict(card, conflict, headers[MANAGER_HEADER]);
+    if (alive()) await reconcileConflict(card, conflict, headers[MANAGER_HEADER], alive);
+    if (!alive()) return undefined;
     return false;
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
@@ -308,13 +309,14 @@ function isDraftSettled(card: FeedItem): boolean {
  *  hub already filed/sent/dismissed leaves Needs you instead of looping 409. A conflict that carries the projected
  *  card merges it directly; one without it (the reply route today, or older hubs) gets one bounded feed re-read
  *  routed to the card's manager from just before the card's timestamp, and surfaces the conflict if still unsettled. */
-async function reconcileConflict(card: FeedItem, conflict: ApiError, owner: string): Promise<void> {
+async function reconcileConflict(card: FeedItem, conflict: ApiError, owner: string, alive: () => boolean): Promise<void> {
   const item = projectedConflictItem(conflict, card);
   if (item) {
     applyDraftReceipt(card, currentCard(card).body, item, owner);
     return;
   }
   await loadFeed(card.conversation, { beforeAt: feedBeforeAt(card.at), manager: owner, waitForInFlight: true });
+  if (!alive()) return;
   const latest = getFeedState().feeds[card.conversation]?.find((it) => it.id === card.id);
   if (latest && !isDraftSettled(latest)) throw conflict;
 }
@@ -338,7 +340,7 @@ export async function dismissMessage(card: FeedItem): Promise<string | undefined
     const conflict = draftStaleConflict(err);
     if (!conflict) throw err;
     // Filed/sent elsewhere: merge the hub projection (or re-read on old hubs) and stay silent, no error toast/loop.
-    if (alive()) await reconcileConflict(card, conflict, headers[MANAGER_HEADER]);
+    if (alive()) await reconcileConflict(card, conflict, headers[MANAGER_HEADER], alive);
     return undefined;
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
@@ -361,7 +363,7 @@ export async function undoDismissMessage(card: FeedItem, dismissalId: string): P
   } catch (err) {
     const conflict = draftStaleConflict(err);
     if (!conflict) throw err;
-    if (alive()) await reconcileConflict(card, conflict, headers[MANAGER_HEADER]);
+    if (alive()) await reconcileConflict(card, conflict, headers[MANAGER_HEADER], alive);
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
   }
