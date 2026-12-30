@@ -95,7 +95,7 @@ val Interaction.requiresFullPreviewReview: Boolean
 fun Interaction.degradeOutboundPreview(): Interaction {
     val outward = isOutboundCard
     val keepEditable = hasNonBlankEditableText
-    val channel = messagePreview?.channel ?: degradedPreviewChannel
+    val channel = messagePreview?.channel ?: degradedPreviewChannel ?: if (messagePreview != null) "" else null
     return copy(
         messagePreview = null,
         degradedPreviewChannel = channel,
@@ -106,6 +106,15 @@ fun Interaction.degradeOutboundPreview(): Interaction {
 /** True when a canonical outgoing body exists (non-blank `message_preview.body` or non-blank `editable_text`). */
 val Interaction.hasCanonicalOutboundBody: Boolean
     get() = !messagePreview?.body.isNullOrBlank() || hasNonBlankEditableText
+
+/**
+ * True when an outward `gated_command` card intentionally carries no `message_preview` (for example multi-command or
+ * non-chat `lark-cli` calls) and has reviewable command/summary content on the full conversation card. Cards carrying
+ * a blank `message_preview` or a preview stripped by [degradeOutboundPreview] return false.
+ */
+val Interaction.hasReviewableGatedCommandBody: Boolean
+    get() = gatedCommand != null && messagePreview == null && degradedPreviewChannel == null &&
+        (!summary.isNullOrBlank() || toolInput != null)
 
 /** Derived wire preview state; `absent` when no canonical preview body exists. */
 val Interaction.outboundPreviewState: OutboundPreviewState

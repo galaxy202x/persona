@@ -1,5 +1,6 @@
 package persona.core.domain.answer
 
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -7,6 +8,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.CoreText
+import persona.core.contracts.GatedCommandSummary
 import persona.core.contracts.Interaction
 import persona.core.contracts.MessagePreview
 import persona.core.contracts.MessagePreviewReply
@@ -484,5 +486,110 @@ class OutboundPreviewTest {
             ),
         )
         assertTrue(card.outboundMentionsEveryone())
+    }
+
+    @Test
+    fun outwardGatedCommandCardAllowsConversationAllowOnlyAndFailsClosedOtherwise() {
+        val summaryCard = Interaction(
+            id = "gated-outward-summary",
+            machineId = "m1",
+            sessionId = "s1",
+            kind = "permission",
+            toolName = "Bash",
+            outwardWrite = true,
+            decisionClass = "outward",
+            requiresReview = true,
+            alwaysHonored = true,
+            gatedCommand = GatedCommandSummary(risk = "outward"),
+            summary = "lark-cli drive +add-comment",
+        )
+        val toolInputCard = summaryCard.copy(
+            id = "gated-outward-tool-input",
+            summary = null,
+            toolInput = Json.parseToJsonElement("""{"command":"lark-cli drive +add-reply"}"""),
+        )
+
+        for (card in listOf(summaryCard, toolInputCard)) {
+            assertTrue(card.isOutboundCard)
+            assertFalse(card.hasCanonicalOutboundBody)
+            assertTrue(card.hasReviewableGatedCommandBody)
+            assertTrue(card.requiresFullPreviewReview)
+
+            val fullAllow = AnswerBuilder.build(
+                card, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation),
+            )
+            assertTrue("Conversation Allow must be allowed for reviewable gated_command (${card.id})", fullAllow.allowed)
+            assertEquals(true, fullAllow.resolution?.allow)
+
+            assertFalse(
+                "Conversation Always must remain blocked (${card.id})",
+                AnswerBuilder.build(
+                    card, AnswerAction.Always, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation),
+                ).allowed,
+            )
+            val proposal = card.copy(
+                ownerProposal = true,
+                approvalBatchId = "batch-gated",
+                ownerApprovalPhrases = listOf("approve"),
+            )
+            assertFalse(
+                "Conversation OwnerReply must remain blocked (${card.id})",
+                AnswerBuilder.build(
+                    proposal, AnswerAction.OwnerReply, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation),
+                ).allowed,
+            )
+            for (entry in quickEntries()) {
+                assertFalse(
+                    "Allow must remain refused from $entry (${card.id})",
+                    AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = entry)).allowed,
+                )
+                assertFalse(
+                    "Always must remain refused from $entry (${card.id})",
+                    AnswerBuilder.build(card, AnswerAction.Always, AnswerDraft(), AnswerContext(entry = entry)).allowed,
+                )
+            }
+        }
+
+        val blankPreview = summaryCard.copy(
+            id = "gated-blank-preview",
+            messagePreview = MessagePreview(body = "   "),
+        )
+        val degradedWithChannel = summaryCard.copy(
+            id = "gated-degraded-channel",
+            messagePreview = MessagePreview(body = "Original body", channel = "lark"),
+        ).degradeOutboundPreview()
+        val degradedWithoutChannel = summaryCard.copy(
+            id = "gated-degraded-no-channel",
+            messagePreview = MessagePreview(body = "Original body"),
+        ).degradeOutboundPreview()
+        val emptyCommandCard = summaryCard.copy(
+            id = "gated-empty-body",
+            summary = null,
+            toolInput = null,
+        )
+        val blankSummaryCard = summaryCard.copy(
+            id = "gated-blank-summary",
+            summary = "   ",
+            toolInput = null,
+        )
+
+        for (blockedCard in listOf(
+            blankPreview,
+            degradedWithChannel,
+            degradedWithoutChannel,
+            emptyCommandCard,
+            blankSummaryCard,
+        )) {
+            assertFalse(
+                "hasReviewableGatedCommandBody must be false for ${blockedCard.id}",
+                blockedCard.hasReviewableGatedCommandBody,
+            )
+            assertFalse(
+                "Conversation Allow must fail closed for ${blockedCard.id}",
+                AnswerBuilder.build(
+                    blockedCard, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation),
+                ).allowed,
+            )
+        }
     }
 }

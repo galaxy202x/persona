@@ -58,6 +58,7 @@ import persona.core.domain.answer.OutboundPreviewFoldLines
 import persona.core.domain.answer.OutboundPreviewSummary
 import persona.core.domain.answer.OutboundSenderState
 import persona.core.domain.answer.hasCanonicalOutboundBody
+import persona.core.domain.answer.hasReviewableGatedCommandBody
 import persona.core.domain.answer.hasEditableText
 import persona.core.domain.answer.hasSenderOptions
 import persona.core.domain.answer.hasVoiceGateMetadata
@@ -300,14 +301,14 @@ internal fun SpatialPermissionControls(
     }
 }
 
-/** Outward full-preview gate for SpacePro: canonical body required; folded or visually overflowing previews need explicit expand. */
+/** Outward full-preview gate for SpacePro: canonical body or reviewable gated command required; folded or visually overflowing previews need explicit expand. */
 internal fun spatialOutboundAllowGate(
     interaction: Interaction,
     previewExpanded: Boolean,
     previewOverflows: Boolean = false,
 ): Boolean {
     if (!interaction.requiresFullPreviewReview) return true
-    if (!interaction.hasCanonicalOutboundBody) return false
+    if (!interaction.hasCanonicalOutboundBody && !interaction.hasReviewableGatedCommandBody) return false
     if (interaction.messagePreview == null) return true
     val summary = interaction.outboundPreviewSummary()
     val bodyFolded = summary.bodyLines > OutboundPreviewFoldLines || previewOverflows

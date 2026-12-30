@@ -102,8 +102,12 @@ internal object KotlinAnswerBuilder {
         fun resolved(resolution: Resolution) = AnswerResult(true, resolution, draft)
         if (context.state != "pending" || context.sending) return blocked()
         // Outward cards (U1-V1/V2): no approval-equivalent action may resolve Allow, Always or an owner approval
-        // reply without a canonical body (`message_preview` or non-blank `editable_text`); missing bodies fail closed.
-        if (interaction.isOutboundCard && !interaction.hasCanonicalOutboundBody &&
+        // reply without a canonical body (`message_preview` or non-blank `editable_text`); missing bodies fail closed,
+        // except full-card Conversation Allow on a reviewable `gated_command` card that intentionally has no preview.
+        val allowReviewableGatedCommand = action == AnswerAction.Allow &&
+            context.entry == AnswerEntry.Conversation &&
+            interaction.hasReviewableGatedCommandBody
+        if (interaction.isOutboundCard && !interaction.hasCanonicalOutboundBody && !allowReviewableGatedCommand &&
             action in listOf(AnswerAction.Allow, AnswerAction.Always, AnswerAction.OwnerReply)) return blocked()
         if (interaction.isSecretHandoff) {
             when (action) {
