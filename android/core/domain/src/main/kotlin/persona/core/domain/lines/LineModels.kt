@@ -49,6 +49,8 @@ data class Fold(
 /** One category count inside a server background fold (domain projection of [persona.core.contracts.FoldCategoryCount]). */
 data class FoldCategory(val kind: String, val count: Int)
 
+internal val TERMINAL_TASK_STATUSES = setOf("completed", "failed", "killed", "stopped", "ended")
+
 data class TaskNote(
     val kind: String, val title: String, val status: String? = null,
     val toolUseId: String? = null, val taskId: String? = null,
@@ -57,7 +59,7 @@ data class TaskNote(
     val outputFile: String? = null,
 ) {
     val failed get() = status == "failed" || (exitCode != null && exitCode != 0)
-    val terminal get() = status in setOf("completed", "failed", "killed", "stopped", "ended")
+    val terminal get() = status in TERMINAL_TASK_STATUSES
 }
 
 internal fun blockPart(id: String): Int = id.substringAfterLast('#', "").toIntOrNull() ?: 0

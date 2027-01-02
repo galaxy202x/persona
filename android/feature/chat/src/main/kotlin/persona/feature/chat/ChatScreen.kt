@@ -1042,7 +1042,8 @@ private fun ChatPage(inputs: ChatPageInputs) {
     }
     val pageHeaderFold = rememberChatPageHeaderFold(inputs.readingKey, inputs.anchorStore, renderStyle, showTopBar, scope)
     val activityInHeader = pageHeaderFold.activityInHeader && openBackgroundList != null
-    val pageAwait = rememberChatPageAwait(snapshot, sendReceipts, readOnly, session, messages)
+    val viewingSubagent = child != null || workflowAgent != null || key.sessionId.contains('@')
+    val pageAwait = rememberChatPageAwait(snapshot, sendReceipts, readOnly, session, messages, viewingSubagent = viewingSubagent)
     val waitingOnYou = turnWaitsOnYou(session, key, pageRequests.requests)
     val sending = interactionController.sending.value
     val rewindSending = sending || flags.rewindBusy.value

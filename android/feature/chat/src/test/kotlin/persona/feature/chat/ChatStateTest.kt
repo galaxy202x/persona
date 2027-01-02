@@ -10,6 +10,8 @@ import persona.core.contracts.api.*
 import persona.core.domain.answer.*
 import persona.core.domain.lines.ChatLine
 import persona.core.domain.lines.WorkItem
+import persona.core.domain.lines.foregroundTurnState
+import persona.core.domain.lines.isForegroundTurnLive
 import persona.core.designsystem.resolveStatusLine
 import persona.core.domain.lines.isLiveStatus
 import org.junit.Assert.*
@@ -682,5 +684,45 @@ class ChatStateTest {
             val expected = id.substringAfterLast('#', "").toIntOrNull() ?: 0
             assertEquals("id=$id", expected, itemBlockPart(id))
         }
+    }
+
+    @Test fun chatTimelineSettlesFinishedTurnUnderBackgroundWorkingAndTurnDuration() {
+        val user = Item("u1#0", 1, role = "user", kind = "text", text = "Run checks")
+        val use = Item("tu2#0", 2, role = "assistant", kind = "tool_use", toolUseId = "c1", toolName = "Bash")
+        val result = Item("tr3#0", 3, role = "user", kind = "tool_result", toolUseId = "c1", text = "ok")
+        val answer = Item("a4#0", 4, role = "assistant", kind = "text", text = "All checks passed")
+        val duration = Item(
+            "d5#0",
+            5,
+            role = "system",
+            kind = "turn_duration",
+            turnDuration = TurnDuration(3400, "claude_turn_duration", parentUuid = "a4"),
+        )
+        val items = listOf(user, use, result, answer, duration)
+        val timeline = ChatTimeline()
+
+        // Background-only session settles liveTurnId to null even when state="working".
+        val bgSession = Session("m1", "s1", status = "done", state = "working", backgroundWorking = true)
+        val bgLive = isForegroundTurnLive(bgSession, withdrawnTail = false, awaiting = false, foregroundState = foregroundTurnState(items))
+        assertFalse(bgLive)
+        val bgSnapshot = timeline.lines(items, live = bgLive, open = emptySet())
+        assertNull(bgSnapshot.liveTurnId)
+        assertFalse(bgSnapshot.lines.filterIsInstance<ChatLine.Work>().single().live)
+
+        // Stale working status after turn_duration also settles before ChatTimeline strips turn_duration.
+        val staleWorking = Session("m1", "s1", status = "working", state = "working", backgroundWorking = false)
+        val staleLive = isForegroundTurnLive(staleWorking, withdrawnTail = false, awaiting = false, foregroundState = foregroundTurnState(items))
+        assertFalse(staleLive)
+        val staleSnapshot = timeline.lines(items, live = staleLive, open = emptySet())
+        assertNull(staleSnapshot.liveTurnId)
+        assertFalse(staleSnapshot.lines.filterIsInstance<ChatLine.Work>().single().live)
+
+        // Pending foreground tool under background_working stays live (#40410).
+        val pendingItems = listOf(user, use)
+        val pendingLive = isForegroundTurnLive(bgSession, withdrawnTail = false, awaiting = false, foregroundState = foregroundTurnState(pendingItems))
+        assertTrue(pendingLive)
+        val pendingSnapshot = timeline.lines(pendingItems, live = pendingLive, open = emptySet())
+        assertEquals(user.id, pendingSnapshot.liveTurnId)
+        assertTrue(pendingSnapshot.lines.filterIsInstance<ChatLine.Work>().single().live)
     }
 }

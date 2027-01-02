@@ -84,6 +84,11 @@ data class TaskIndex(
          *  none, and looking for these is much cheaper than running the pattern over them. */
         private val launchMarks = listOf("running in background with ID", "Monitor started (task", "moved to the background (ID", "agentId:")
 
+        internal fun launchedTaskId(text: String): String? {
+            if (launchMarks.none { mark -> mark in text }) return null
+            return launched.find(text)?.groupValues?.getOrNull(1)
+        }
+
         fun isLaunchReceipt(text: String): Boolean {
             val start = text.trimStart()
             // Synchronous Agent results can end in agentId too. Only the receipt's explicit opening hides it.
@@ -113,10 +118,9 @@ data class TaskIndex(
             for (it in items.sortedWith(itemOrder)) {
                 if (it.kind == "tool_result") {
                     val call = it.item.toolUseId ?: it.task?.toolUseId
-                    val text = it.text.orEmpty()
-                    val match = if (launchMarks.any { mark -> mark in text }) launched.find(text) else null
-                    if (call != null && match != null) {
-                        byTask[match.groupValues[1]] = call
+                    val taskId = it.text?.let(::launchedTaskId)
+                    if (call != null && taskId != null) {
+                        byTask[taskId] = call
                         started += call
                         describe(call)
                     }

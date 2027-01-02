@@ -40,12 +40,12 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import persona.core.domain.ChatTaps
 import persona.core.domain.chatBubbles
 import persona.core.domain.KeptEchoBridge
-import persona.core.contracts.generated.AgentPhase
 import persona.core.domain.lines.ChatLine
 import persona.core.domain.lines.EmptyResponseGuards
 import persona.core.domain.lines.emptyResponseGuards
+import persona.core.domain.lines.foregroundTurnState
+import persona.core.domain.lines.isForegroundTurnLive
 import persona.core.domain.models.AgentModelPanel
-import persona.core.domain.lines.isLiveStatus
 import persona.core.domain.lines.placeFailed
 import persona.core.domain.sort.READ_ONLY
 import persona.core.domain.sort.canApprove
@@ -850,7 +850,7 @@ internal class ChatPageHeaderFold(
 /** ChatPage's timeline and the wait after a send: whether the turn counts as started and live (moved as is). */
 @Composable
 internal fun rememberChatPageAwait(snapshot: persona.core.contracts.api.ChatSnapshot, sendReceipts: List<MessageSendReceipt>,
-    readOnly: Boolean, session: Session?, messages: List<OutboxMessage>): ChatPageAwait {
+    readOnly: Boolean, session: Session?, messages: List<OutboxMessage>, viewingSubagent: Boolean = false): ChatPageAwait {
     val timelineVersionState = remember { mutableIntStateOf(0) }
     val projectionVersionState = remember { mutableIntStateOf(0) }
     val timeline = remember { ChatTimeline() }
@@ -858,9 +858,10 @@ internal fun rememberChatPageAwait(snapshot: persona.core.contracts.api.ChatSnap
     // A withdrawn tail (#24231, #24370) ends the turn immediately even before the hub's idle status push arrives.
     var awaitNow by remember { mutableStateOf(java.time.Instant.now()) }
     val withdrawnTail = remember(snapshot.items) { persona.core.domain.WithdrawnMessages.isWithdrawnTail(snapshot.items) }
+    val foregroundState = remember(snapshot.items) { foregroundTurnState(snapshot.items) }
     val awaited = remember(snapshot.items) { awaitedMessage(snapshot.items) }
     val startFailed = !session?.startError.isNullOrBlank()
-    val awaiting = !readOnly && !withdrawnTail && sendReceipts.none { it.processing } && awaitingTurn(awaited, session?.status, startFailed, awaitNow)
+    val awaiting = !readOnly && !withdrawnTail && !foregroundState.lastTurnClosed && sendReceipts.none { it.processing } && awaitingTurn(awaited, session?.status, startFailed, awaitNow)
     val awaitingStatus = awaiting || (!readOnly && !withdrawnTail && awaitingDelivered(messages, session?.status, startFailed))
     LaunchedEffect(awaited?.id, awaited?.ts, session?.status) {
         // Draw again when the wait runs out, so a message nobody picks up stops looking worked on.
@@ -871,7 +872,14 @@ internal fun rememberChatPageAwait(snapshot: persona.core.contracts.api.ChatSnap
         delay(left + 10)
         awaitNow = java.time.Instant.now()
     }
-    val live = !withdrawnTail && (isLiveStatus(session?.status) || session?.agentState == AgentState.Working || session?.view?.phase == AgentPhase.Working || awaiting)
+    val live = isForegroundTurnLive(
+        session = session,
+        withdrawnTail = withdrawnTail,
+        awaiting = awaiting,
+        streaming = snapshot.streamingItemIds.isNotEmpty(),
+        foregroundState = foregroundState,
+        viewingSubagent = viewingSubagent,
+    )
     return ChatPageAwait(timelineVersionState, projectionVersionState, timeline, awaiting, awaitingStatus, live, withdrawnTail)
 }
 
